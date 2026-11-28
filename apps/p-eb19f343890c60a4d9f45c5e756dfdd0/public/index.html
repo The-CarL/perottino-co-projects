@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peer Review Beacon</title>
+</head>
+<body>
+  <main>
+    <h1>Peer Review Beacon</h1>
+    <button id="check-status" type="button">Check status</button>
+    <p id="status" role="status">Ready</p>
+  </main>
+  <script type="module">
+    import { statusText } from './status.mjs';
+
+    const panel = document.querySelector('#status');
+    panel.textContent = statusText(false);
+    document.querySelector('#check-status').addEventListener('click', () => {
+      panel.textContent = statusText(true);
+    });
+  </script>
+</body>
+</html>
