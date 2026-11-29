@@ -1,6 +1,6 @@
 export default function build() {
   return {
-    'public/index.html': `<!doctype html>
+    'index.html': `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
