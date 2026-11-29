@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import fs from 'node:fs';
 
 test('the shipped page has exactly one heading with the exact greeting', () => {
-  const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const html = fs.readFileSync('public/index.html', 'utf8');
   const headings = [...html.matchAll(/<(h[1-6])(?=[\s/>])[^>]*>/gi)];
   assert.equal(headings.length, 1);
   assert.equal(headings[0][1].toLowerCase(), 'h1');
