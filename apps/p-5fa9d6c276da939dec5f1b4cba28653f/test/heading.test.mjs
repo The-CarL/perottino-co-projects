@@ -1,15 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
+import build from '../build.mjs';
 
 test('the shipped page has exactly one heading with the exact greeting', () => {
-  const html = fs.readFileSync('public/index.html', 'utf8');
-  const headings = [...html.matchAll(/<(h[1-6])(?=[\s/>])[^>]*>/gi)];
-  assert.equal(headings.length, 1);
-  assert.equal(headings[0][1].toLowerCase(), 'h1');
-
-  const contentStart = headings[0].index + headings[0][0].length;
-  const content = /^([^<]*)<\/h1\s*>/i.exec(html.slice(contentStart));
-  assert.ok(content, 'the h1 must contain plain text followed by its closing tag');
-  assert.equal(content[1], 'Hello, world!');
+  const files = build().filter((file) => file.path === 'public/index.html');
+  assert.equal(files.length, 1);
+  const html = files[0].content;
+  const openings = Array.from(html.matchAll(/<(h[1-6])(?=[\s/>])[^>]*>/gi));
+  assert.equal(openings.length, 1);
+  assert.equal(openings[0][1].toLowerCase(), 'h1');
+  const heading = /<h1(?=[\s>])[^>]*>([^<]*)<\/h1\s*>/i.exec(html);
+  assert.ok(heading, 'expected a complete h1 with plain text');
+  assert.equal(heading[1], 'Hello, world!');
 });
