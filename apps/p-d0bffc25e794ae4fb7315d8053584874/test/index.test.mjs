@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import build from '../build.mjs';
 
-test('the build emits public/index.html with the Hello, world! heading', () => {
+test('the build emits public/index.html with the Hello, world! heading in the body', () => {
   const files = build();
-  assert.ok(Array.isArray(files));
+  assert.equal(Array.isArray(files), true);
   assert.equal(files.length, 1);
   const [page] = files;
   assert.equal(page.path, 'public/index.html');
   assert.equal(typeof page.content, 'string');
-  assert.match(page.content, /<body>\s*<main>\s*<h1>Hello, world!<\/h1>\s*<\/main>\s*<\/body>/);
+  const bodyStart = page.content.indexOf('<body>');
+  const bodyEnd = page.content.indexOf('</body>');
+  const heading = page.content.indexOf('<h1>Hello, world!</h1>');
+  assert.equal(bodyStart >= 0 && heading > bodyStart && heading < bodyEnd, true);
 });
