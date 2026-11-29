@@ -1,18 +1,16 @@
-export default function build() {
-  return {
-    'index.html': `<!doctype html>
+const html = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Hello World</title>
+  <title>Hello, world!</title>
 </head>
 <body>
-  <main>
-    <h1>Hello, world!</h1>
-  </main>
+  <main><h1>Hello, world!</h1></main>
 </body>
 </html>
-`,
-  };
+`;
+
+export default function build() {
+  return [{ path: 'public/index.html', content: html }];
 }

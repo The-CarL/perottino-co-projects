@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import build from '../build.mjs';
 
-test('the generated public page has the required heading', () => {
-  const html = build()['index.html'];
-  assert.strictEqual(typeof html, 'string');
-  const heading = /<body>\s*<main>\s*<h1>([^<]*)<\/h1>/.exec(html);
-  assert.ok(heading, 'Expected an h1 in the main content of the generated index.html');
-  assert.strictEqual(heading[1], 'Hello, world!');
+test('the build emits public/index.html with the Hello, world! heading', () => {
+  const files = build();
+  assert.ok(Array.isArray(files));
+  assert.equal(files.length, 1);
+  const [page] = files;
+  assert.equal(page.path, 'public/index.html');
+  assert.equal(typeof page.content, 'string');
+  assert.match(page.content, /<body>\s*<main>\s*<h1>Hello, world!<\/h1>\s*<\/main>\s*<\/body>/);
 });
