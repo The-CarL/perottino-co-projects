@@ -27,11 +27,6 @@ Resources:
           REVISION: !Ref Revision
       Code:
         ZipFile: __BOARD_SOURCE__
-  BoardLogs:
-    Type: AWS::Logs::LogGroup
-    Properties:
-      LogGroupName: !Sub '/aws/lambda/${BoardFunction}'
-      RetentionInDays: 7
   BoardEndpoint:
     Type: AWS::Lambda::Url
     Properties:

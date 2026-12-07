@@ -5,7 +5,7 @@ cd -- "$(dirname -- "$0")"
 [[ $AWS_REGION == us-east-1 ]]
 account=$(aws sts get-caller-identity --region "$AWS_REGION" --query Account --output text)
 [[ $PEROTTINO_PROJECT_RUNTIME_ROLE_ARN == arn:aws:iam::"$account":role/* ]]
-name=${PEROTTINO_PROJECT_AWS_PREFIX}url95a7
+name=${PEROTTINO_PROJECT_AWS_PREFIX}url95a8
 [[ ${#name} -le 64 ]]
 [[ -z $(git status --porcelain -- .) ]]
 rev=$(git rev-parse HEAD)
