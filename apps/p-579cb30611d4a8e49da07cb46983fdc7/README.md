@@ -9,9 +9,13 @@ The board renders three status columns over HTTPS. DynamoDB stores issues betwee
 3. Deployment needs CloudFormation and scoped permissions for the resources in `stack.yaml`, including passing the supplied Lambda execution role. Confirm that role trusts Lambda and allows `PutItem`, `GetItem`, `UpdateItem` and `Scan` against only this board's DynamoDB table plus writes to its Lambda log group. Do not edit shared roles from this project. An authorized operator grants employees `execute-api:Invoke` for this API's `GET /`, `POST /issues`, `GET /issues/{id}` and `PATCH /issues/{id}` routes on `$default` only.
 4. Deploy from the clean intended commit with `bash deploy.sh --no-execute-changeset`. Inspect the proposed change set and run the named execution only when approved. Alternatively run `bash deploy.sh` to deploy the verified project stack directly within scope. The script embeds the tracked board code and records the revision in the stack and board. Stack outputs include the base HTTPS URL, table ARN, API ID and deployed SHA. Expiry is a tag for operator cleanup, not automatic deletion.
 
+If CloudFormation reports `ROLLBACK_COMPLETE` after failed creation, the stack cannot be updated. Inspect stack events and resource statuses, resolve the underlying permission denial, and confirm the exact project stack has no live resources or data. With authorization, delete only that failed stack record and wait for deletion before retrying. Keep required tags and IAM authorization in place. The deployment operator needs scoped API Gateway v2 create/tag permissions, including `apigateway:POST` on the API Gateway tag resource when required by the service.
+
 ## Verify HTTPS access and persistence
 
 Use Python 3 with `botocore` installed (in this AWS CLI v2 Debian image, set `PYTHONPATH=/usr/lib/python3/dist-packages/awscli` to use the bundled botocore). Activate your own authorized employee role and set `URL` to the `BoardUrl` stack output. The script signs only the project's `execute-api` URL format in `us-east-1`, uses the default credential chain, does not follow redirects, and prints no authorization headers.
+
+Run `/usr/bin/python3 -B smoke.py "$URL" "$SHA"` with `SHA` set to the exact reviewed deployment revision. It verifies unsigned UI/create/read/move denial, the signed UI marker and revision, and an Open → In Progress transition confirmed by a fresh signed read. It creates one synthetic issue per successful run and prints no issue IDs or response bodies. The manual equivalent follows:
 
 ```sh
 umask 077
