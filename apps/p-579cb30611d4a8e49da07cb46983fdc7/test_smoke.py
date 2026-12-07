@@ -10,16 +10,15 @@ class SmokeTest(unittest.TestCase):
     def call(self, method, path, body, anonymous):
         if anonymous:
             return 403, b''
-        route = '/issues/{id}' if path.count('/') == 2 else path
-        event = {'routeKey': f'{method} {route}', 'body': json.dumps(body),
-                 'pathParameters': {'id': path.rsplit('/', 1)[-1]}}
+        event = {'version': '2.0', 'routeKey': '$default', 'body': json.dumps(body),
+                 'rawPath': path, 'requestContext': {'http': {'method': method}}}
         result = serve(event, self.store, 'a' * 40)
         return result['statusCode'], result['body'].encode()
 
     def setUp(self):
         self.store = MemoryStore()
 
-    def test_smoke_against_local_board_with_mock_gateway(self):
+    def test_smoke_against_local_board_with_mock_function_url(self):
         self.assertEqual(verify(self.call, 'a' * 40), (403,) * 4)
         self.assertEqual([item['status'] for item in self.store.data.values()], ['In Progress'])
 

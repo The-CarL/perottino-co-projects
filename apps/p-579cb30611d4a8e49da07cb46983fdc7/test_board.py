@@ -30,7 +30,9 @@ class BoardTest(unittest.TestCase):
         self.store = MemoryStore()
 
     def call(self, route, body=None, key=''):
-        return serve({'routeKey': route, 'body': json.dumps(body), 'pathParameters': {'id': key}},
+        method, path = route.split(' ', 1)
+        return serve({'version': '2.0', 'routeKey': '$default', 'body': json.dumps(body),
+                      'rawPath': path.replace('{id}', key), 'requestContext': {'http': {'method': method}}},
                      self.store, 'test-revision')
 
     def test_create_move_fresh_read_and_render(self):
@@ -57,6 +59,7 @@ class BoardTest(unittest.TestCase):
         self.assertEqual(self.call('PATCH /issues/{id}', {'status': 'Done'}, key)['statusCode'], 404)
         self.assertEqual(self.call('GET /issues/{id}', key='bad-id')['statusCode'], 404)
         self.assertEqual(self.call('GET /not-found')['statusCode'], 404)
+        self.assertEqual(self.call('POST /issues/')['statusCode'], 404)
         self.assertFalse(self.store.data)
 
     def test_dynamo_fresh_read_and_conditional_update(self):

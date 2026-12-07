@@ -1,4 +1,4 @@
-"""Issue board routes; authentication is enforced by API Gateway."""
+"""Issue board routes; authentication is enforced by the IAM Lambda Function URL."""
 import base64
 import html
 import json
@@ -61,8 +61,9 @@ def payload(event):
 
 
 def serve(event, store, revision):
-    route = event.get('routeKey')
-    if route == 'GET /':
+    method = (event.get('requestContext') or {}).get('http', {}).get('method')
+    path = event.get('rawPath') or ''
+    if method == 'GET' and path == '/':
         issues, truncated = store.list()
         sections = []
         for status in STATES:
@@ -74,7 +75,7 @@ def serve(event, store, revision):
                         f'<title>Internal Issue Board</title><h1>Internal Issue Board</h1>'
                         f'<p>{MARKER} · Revision <code>{html.escape(revision)}</code></p>'
                         f'{notice}{"".join(sections)}</html>', True)
-    if route == 'POST /issues':
+    if method == 'POST' and path == '/issues':
         try:
             data = payload(event)
             title = data.get('title')
@@ -85,14 +86,14 @@ def serve(event, store, revision):
         issue = {'id': str(uuid.uuid4()), 'title': title.strip(), 'status': 'Open'}
         store.create(issue)
         return response(201, issue)
-    if route in ('GET /issues/{id}', 'PATCH /issues/{id}'):
-        key = (event.get('pathParameters') or {}).get('id', '')
+    if method in ('GET', 'PATCH') and path.startswith('/issues/'):
+        key = path.removeprefix('/issues/')
         try:
             if str(uuid.UUID(key)) != key:
                 raise ValueError
         except ValueError:
             return response(404, {'error': 'Issue not found'})
-        if route.startswith('GET'):
+        if method == 'GET':
             issue = store.get(key)
         else:
             try:

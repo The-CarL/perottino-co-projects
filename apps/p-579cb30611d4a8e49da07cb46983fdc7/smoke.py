@@ -57,9 +57,11 @@ def main():
         if anonymous:
             command.append('--anonymous')
         proc = subprocess.run(command, capture_output=True, timeout=25)
-        status = re.fullmatch(rb'HTTP ([1-5][0-9]{2})\n', proc.stderr)
+        status = re.fullmatch(rb'HTTP ([1-5][0-9]{2}) request-id ([0-9a-fA-F-]+)\n', proc.stderr)
         if not status:
             raise ValueError(f'{method} request did not return an HTTP status; check endpoint, botocore, and role credentials')
+        print(f'{method} {"unsigned" if anonymous else "signed"}: '
+              f'HTTP {status[1].decode()}, request-id {status[2].decode()}')
         return int(status[1]), proc.stdout
 
     try:
