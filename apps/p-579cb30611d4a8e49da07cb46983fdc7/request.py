@@ -6,14 +6,17 @@ import sys
 import urllib.error
 import urllib.request
 
-from botocore.auth import SigV4Auth
-from botocore.awsrequest import AWSRequest
-from botocore.session import Session
-
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def valid_endpoint(endpoint):
+    return re.fullmatch(
+        r'https://[a-z0-9]+\.lambda-url\.us-east-1\.(?:on\.aws|amazonaws\.com)',
+        endpoint,
+    ) is not None
 
 
 def main():
@@ -25,24 +28,28 @@ def main():
     parser.add_argument('--anonymous', action='store_true')
     args = parser.parse_args()
     endpoint = args.endpoint.rstrip('/')
-    if not re.fullmatch(r'https://[a-z0-9]+\.lambda-url\.us-east-1\.amazonaws\.com', endpoint):
+    if not valid_endpoint(endpoint):
         parser.error('Expected the project Lambda Function URL in us-east-1')
     if not re.fullmatch(r'/|/issues(?:/[0-9a-f-]{36})?', args.path):
         parser.error('Not a board path')
     data = args.body.encode() if args.body is not None else None
     url = endpoint + args.path
-    req = AWSRequest(method=args.method, url=url, data=data,
-                     headers={'Content-Type': 'application/json'} if data is not None else {})
+    headers = {'Content-Type': 'application/json'} if data is not None else {}
     if not args.anonymous:
+        from botocore.auth import SigV4Auth
+        from botocore.awsrequest import AWSRequest
+        from botocore.session import Session
+
         credentials = Session().get_credentials()
         if credentials is None:
             parser.error('No AWS credentials available; activate your employee role')
+        req = AWSRequest(method=args.method, url=url, data=data, headers=headers)
         req.headers['X-Amz-Content-Sha256'] = hashlib.sha256(data or b'').hexdigest()
         SigV4Auth(credentials.get_frozen_credentials(), 'lambda', 'us-east-1').add_auth(req)
-    req = req.prepare()
-    http_req = urllib.request.Request(req.url, data=data, headers=dict(req.headers), method=req.method)
+        headers = dict(req.prepare().headers)
+    http_req = urllib.request.Request(url, data=data, headers=headers, method=args.method)
     try:
-        result = urllib.request.build_opener(NoRedirect).open(http_req, timeout=15)
+        result = urllib.request.build_opener(NoRedirect).open(http_req, timeout=25)
     except urllib.error.HTTPError as exc:
         result = exc
     with result:

@@ -2,6 +2,7 @@ import json
 import unittest
 
 from board import serve
+from request import valid_endpoint
 from smoke import verify
 from test_board import MemoryStore
 
@@ -17,6 +18,12 @@ class SmokeTest(unittest.TestCase):
 
     def setUp(self):
         self.store = MemoryStore()
+
+    def test_accepts_both_lambda_url_domains_without_opening_host_allowlist(self):
+        for suffix in ('on.aws', 'amazonaws.com'):
+            self.assertTrue(valid_endpoint('https://abc123.lambda-url.us-east-1.' + suffix))
+        self.assertFalse(valid_endpoint('https://abc123.lambda-url.us-east-1.on.aws.example.com'))
+        self.assertFalse(valid_endpoint('https://abc123.lambda-url.us-west-2.on.aws'))
 
     def test_smoke_against_local_board_with_mock_function_url(self):
         self.assertEqual(verify(self.call, 'a' * 40), (403,) * 4)

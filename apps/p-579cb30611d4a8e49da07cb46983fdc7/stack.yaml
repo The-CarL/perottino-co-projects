@@ -19,8 +19,8 @@ Resources:
       Runtime: python3.12
       Handler: index.handler
       Role: !Ref RuntimeRoleArn
-      Timeout: 5
-      MemorySize: 128
+      Timeout: 20
+      MemorySize: 256
       Environment:
         Variables:
           TABLE_NAME: !Ref BoardTable

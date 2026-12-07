@@ -13,6 +13,8 @@ The board runs on a Lambda Function URL using `AWS_IAM` and a private DynamoDB t
 
 Use Python 3 with `botocore` installed (in the AWS CLI v2 Debian image, set `PYTHONPATH=/usr/lib/python3/dist-packages/awscli` to use the bundled botocore). Set `URL` to the exact `BoardUrl` stack output, and `SHA` to the exact reviewed deployment revision. The script uses your existing employee credentials via the default credential chain, signs for service `lambda` in `us-east-1`, and does not follow redirects or print signed headers.
 
+If the employee image's system CA store cannot verify the Function URL certificate, set `SSL_CERT_FILE=/usr/lib/python3/dist-packages/awscli/botocore/cacert.pem` to use the AWS CLI's installed trust bundle. Keep TLS verification enabled.
+
 ```sh
 /usr/bin/python3 -B smoke.py "$URL" "$SHA"
 ```
