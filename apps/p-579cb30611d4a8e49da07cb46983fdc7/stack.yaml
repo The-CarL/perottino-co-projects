@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: crew-95a7115d internal issue board
+Parameters:
+  ResourceName: {Type: String, MaxLength: 64}
+  RuntimeRoleArn: {Type: String}
+  Revision: {Type: String, AllowedPattern: '[0-9a-f]{40}'}
+Resources:
+  BoardTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref ResourceName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+  BoardFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref ResourceName
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !Ref RuntimeRoleArn
+      Timeout: 5
+      MemorySize: 128
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref BoardTable
+          REVISION: !Ref Revision
+      Code:
+        ZipFile: __BOARD_SOURCE__
+  BoardLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${BoardFunction}'
+      RetentionInDays: 7
+  BoardApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Ref ResourceName
+      ProtocolType: HTTP
+  LiveStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref BoardApi
+      StageName: '$default'
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 10
+        ThrottlingRateLimit: 5
+  BoardIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref BoardApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt BoardFunction.Arn
+      PayloadFormatVersion: '2.0'
+  InvokeFromBoardApi:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref BoardFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${BoardApi}/$default/*'
+  BoardUI:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref BoardApi
+      RouteKey: 'GET /'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${BoardIntegration}'
+  CreateIssue:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref BoardApi
+      RouteKey: 'POST /issues'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${BoardIntegration}'
+  ReadIssue:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref BoardApi
+      RouteKey: 'GET /issues/{id}'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${BoardIntegration}'
+  MoveIssue:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref BoardApi
+      RouteKey: 'PATCH /issues/{id}'
+      AuthorizationType: AWS_IAM
+      Target: !Sub 'integrations/${BoardIntegration}'
+Outputs:
+  BoardUrl: {Value: !GetAtt BoardApi.ApiEndpoint}
+  BoardApiId: {Value: !Ref BoardApi}
+  TableArn: {Value: !GetAtt BoardTable.Arn}
+  DeployedRevision: {Value: !Ref Revision}
