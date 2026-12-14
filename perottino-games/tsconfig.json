@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "module": "NodeNext", "target": "ES2023", "rootDir": ".", "outDir": "dist",
+    "strict": true, "noUncheckedIndexedAccess": true, "verbatimModuleSyntax": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}
