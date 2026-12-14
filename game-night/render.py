@@ -12,6 +12,11 @@ page = spec['Resources']['Page']['Properties']
 if args.pilot:
     spec['Description'] = 'Game Night private four-seat Secret Pick pilot'
     spec['Parameters']['PilotKey'] = {'Type': 'String', 'NoEcho': True, 'AllowedPattern': '[0-9a-f]{64}'}
+    spec['Parameters']['PublishPilot'] = {'Type': 'String', 'Default': 'false', 'AllowedValues': ['false', 'true']}
+    spec['Conditions'] = {'PublishPilotUrl': {'Fn::Equals': [{'Ref': 'PublishPilot'}, 'true']}}
+    for name in ('PublicUrl', 'AllowPublicUrl', 'AllowViaUrlOnly'):
+        spec['Resources'][name]['Condition'] = 'PublishPilotUrl'
+    spec['Outputs']['Url']['Condition'] = 'PublishPilotUrl'
     spec['Resources']['Rooms'] = {'Type': 'AWS::DynamoDB::Table', 'Properties': {
         'TableName': {'Ref': 'AWS::StackName'},
         'AttributeDefinitions': [{'AttributeName': 'id', 'AttributeType': 'S'}],
