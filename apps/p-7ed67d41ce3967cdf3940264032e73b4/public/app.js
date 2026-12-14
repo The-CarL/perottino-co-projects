@@ -95,8 +95,9 @@ function renderConflicts() {
   const details = conflicts.map(({ ids: [a, b], type, gapMinutes }) => {
     const [first, second] = [byId.get(a), byId.get(b)];
     if (type === 'walking') {
-      const gap = gapMinutes === 0 ? 'back-to-back' : `${gapMinutes} ${gapMinutes === 1 ? 'minute' : 'minutes'} apart`;
-      return node('li', `Tight connection: ${first.title} → ${second.title} (${gap}; allow ${walkingMinutes} minutes to walk).`);
+      const gap = gapMinutes === 0 ? 'no time to walk between venues'
+        : `only ${gapMinutes} ${gapMinutes === 1 ? 'minute' : 'minutes'} between venues`;
+      return node('li', `Tight connection: ${first.title} → ${second.title}: ${gap}. Allow ${walkingMinutes} minutes to walk.`);
     }
     const end = first.end < second.end ? first.end : second.end;
     return node('li', `${first.title} and ${second.title} overlap ${second.start}–${end}.`);
@@ -115,8 +116,9 @@ function renderConflicts() {
 }
 
 function status(text, warning = false) {
-  $('plan-status').textContent = text;
-  $('plan-status').classList.toggle('warning', warning);
+  const region = $('plan-status');
+  if (region.textContent !== text) region.textContent = text;
+  region.classList.toggle('warning', warning);
 }
 
 async function score({ keepTotals = false } = {}) {

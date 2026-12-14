@@ -15,7 +15,9 @@ function openPlanner(storage) {
   const elements = new Map();
   const posts = [];
   const makeElement = () => ({
-    textContent: '', value: '', checked: false, children: [], events: {},
+    text: '', textWrites: 0, value: '', checked: false, children: [], events: {},
+    get textContent() { return this.text; },
+    set textContent(value) { this.text = value; this.textWrites++; },
     get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); },
     classList: { toggle() {}, remove() {}, add() {} },
     setAttribute() {},
@@ -57,12 +59,17 @@ test('legacy selections and edited budget survive walking toggles and reloads', 
   assert.equal($('conflicts').children.length, 1);
   const selections = $('selected').children;
   const remaining = $('remaining').textContent;
+  const conflictWrites = $('conflict-status').textWrites;
+  const budgetWrites = $('plan-status').textWrites;
 
   setWalk($, true);
   // Check warnings before the API response and without re-rendering selections.
-  assert.match($('conflicts').children[0].textContent, /Two-Color Ink.*Sounds Around You.*back-to-back/i);
-  assert.match($('conflicts').children[1].textContent, /Two-Color Ink.*No-Glue Joint.*10 minutes/i);
+  assert.match($('conflicts').children[0].textContent, /Two-Color Ink.*Sounds Around You.*no time to walk between venues/i);
+  assert.match($('conflicts').children[1].textContent, /Two-Color Ink.*No-Glue Joint.*only 10 minutes between venues/i);
+  assert.equal($('conflicts').children.length, 3);
+  assert.match($('conflicts').children[2].textContent, /overlap/);
   assert.match($('conflict-status').textContent, /tight connections/);
+  assert.equal($('conflict-status').textWrites, conflictWrites + 1);
   assert.equal($('selected').children, selections);
   assert.equal($('remaining').textContent, remaining);
   assert.equal($('budget').valueAsNumber, 73);
@@ -70,13 +77,15 @@ test('legacy selections and edited budget survive walking toggles and reloads', 
   assert.deepEqual(JSON.parse(storage.get(key)), { ...legacy, walk: true });
   await settle();
   assert.equal($('remaining').textContent, remaining);
+  assert.equal($('conflict-status').textWrites, conflictWrites + 1);
+  assert.equal($('plan-status').textWrites, budgetWrites);
 
   const reloaded = openPlanner(storage);
   await reloaded.loaded;
   assert.equal(reloaded.$('walk').checked, true);
   assert.equal(reloaded.$('budget').valueAsNumber, 73);
   assert.deepEqual(reloaded.posts[0], { ...legacy, walk: true });
-  assert.match(reloaded.$('conflicts').children[0].textContent, /back-to-back/);
+  assert.match(reloaded.$('conflicts').children[0].textContent, /no time to walk between venues/);
   setWalk(reloaded.$, false);
   assert.equal(reloaded.$('conflicts').children.length, 1);
   assert.match(reloaded.$('conflicts').children[0].textContent, /overlap/);
