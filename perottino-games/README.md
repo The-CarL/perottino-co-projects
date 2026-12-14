@@ -1,6 +1,6 @@
-# Pass the Plot — private prototype backend
+# Pass the Plot — private prototype
 
-This branch starts with the room/session backend and a disposable curated-choice round. It does not yet provide the phone interface, QR/link entry, deployment, or finished game mechanics. Do not expose it independently of the approved staging setup.
+This branch has a mobile lobby, link/QR/code entry, and one disposable curated-choice round with an automatic aggregate reveal. It is not deployed, and the placeholder round is not the finished game. Do not expose it independently of the approved staging setup.
 
 ## Local development
 
@@ -8,10 +8,18 @@ Requires Node 24 (uses built-in `node:sqlite`). From this directory, run `npm ci
 
 For a manual local server, run `npm run build` and `npm start` with a distinct random 32-byte lowercase hex `PLOT_SESSION_KEY` and a comma-separated list of independent random 32-byte lowercase hex tokens in `PLOT_INVITES`. Use synthetic credentials locally; do not commit or include real credentials in links or logs. `PLOT_ORIGIN` defaults to the loopback origin on `PORT` (default 3000); non-loopback origins require HTTPS. The server binds to loopback. `PLOT_DB` defaults to `plot.sqlite`. In a future staging setup, place the database on persistent storage, terminate TLS at a trusted reverse proxy, and permit only Jules and Noor's separate invites until Jules approves additional recipients. Do not rotate a participant's invite or the session key during a playtest: the seat identity currently derives from those values.
 
+### Play a local test round
+
+1. Open the configured origin in three browser profiles and enter a different synthetic invite in each. Use separate profiles, not tabs, because each cookie identifies one seat.
+2. Create a room in one profile. Join via the shared room link in another and the eight-character code in the third. The QR encodes the same room link and contains no invite. Use a handset-reachable HTTPS staging origin to test camera scanning on physical devices; loopback on a desktop is not reachable from a phone.
+3. Start the round as host. Make a choice, then refresh or briefly take a participant offline and bring them back. Their original seat and submitted choice should reappear. After all players choose, check that everyone sees the same aggregate totals.
+
+The static invite-entry shell is unauthenticated and contains no player, room, or game data. The QR, session check, and WebSocket require a valid session. Room links identify a room, not a player. A refresh, foreground return, or socket interruption reconnects and requests a fresh personalized snapshot; the client does not resend unconfirmed create, start, or choice commands. Back to room entry does not remove a seat or transfer host ownership in this prototype.
+
 ## Protocol
 
 - Same-origin `POST /session` with JSON `{ "token": "…" }` exchanges an allowlisted invite for an HTTP-only cookie; `GET /session` verifies the cookie. A room code cannot grant site access.
 - Open `/live` with that cookie and the matching browser origin. Send `create` or `join` (`code`), then `start` (host only) or `choose` (numeric `round` ID and `choice` index). All commands are JSON objects with `type`; an optional `requestId` is echoed to the initiating connection when present. The server sends a personalized `state` snapshot to each socket in the room or an `error` with a stable code to the caller.
 - Reconnect with the same invite session and send `join` with the existing room code. Seat and choice persist. Rooms allow up to eight players and require at least three to start; new seats are closed once the host starts. Only the player's own choice and the total response count are visible before reveal. The placeholder reveals aggregate totals on the last submission. `round.ts` is separate from room membership and transport so the rules can be replaced.
 
-Next: mobile landing and room UI, share links and QR, client reconnect and resync, playtest device checks and deployment verification. Confirm staging hostname, AWS region and permissions, and current pricing against $13–20/month before provisioning; flag any overage first. No merge or public launch without approval.
+Next: playtest device checks and deployment verification. Confirm staging hostname, AWS region and permissions, and current pricing against $13–20/month before provisioning; flag any overage first. Keep staging access limited to Jules and Noor until Jules approves more invites. No merge or public launch without approval.

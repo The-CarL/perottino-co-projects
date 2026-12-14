@@ -1,8 +1,16 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage } from 'node:http';
+import { readFileSync } from 'node:fs';
+import QRCode from 'qrcode';
 import { WebSocket, WebSocketServer } from 'ws';
 import { Access } from './access.js';
-import { Rooms, view } from './rooms.js';
+import { roomCode, Rooms, view } from './rooms.js';
+
+const assets = new Map<string, { type: string; bytes: Buffer }>(([
+  ['/', ['index.html', 'text/html; charset=utf-8']],
+  ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/app.css', ['app.css', 'text/css; charset=utf-8']],
+] as const).map(([path, [file, type]]) => [path, { type, bytes: readFileSync(new URL(`../../public/${file}`, import.meta.url)) }]));
 
 type Options = { origin: string; sessionKey: string; invites: string[]; db: string };
 const expectedErrors = new Set(['room_unavailable', 'room_not_found', 'bad_code', 'room_full', 'already_started', 'host_only', 'round_in_progress', 'need_three_players', 'not_in_room', 'no_round', 'stale_round', 'bad_choice', 'round_closed', 'bad_action']);
@@ -25,11 +33,14 @@ async function readJSON(req: IncomingMessage): Promise<unknown> {
 export function createGameServer(options: Options) {
   const url = new URL(options.origin);
   if (url.origin !== options.origin || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) throw new Error('Use an HTTPS origin outside loopback');
+  const socketOrigin = url.origin.replace(/^http/, 'ws');
   const access = new Access(options.invites, options.sessionKey, url.protocol === 'https:');
   const rooms = new Rooms(options.db);
   const server = createServer({ requestTimeout: 10_000 }, async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', `default-src 'self'; connect-src 'self' ${socketOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`);
     const send = (status: number) => { res.writeHead(status); res.end(); };
     if (req.url === '/session' && req.method === 'POST') {
       if (req.headers.origin !== options.origin || req.headers['content-type'] !== 'application/json') return send(403);
@@ -40,8 +51,23 @@ export function createGameServer(options: Options) {
         return send(204);
       } catch { return send(400); }
     }
+    const path = req.url?.split('?')[0] ?? '';
+    const asset = assets.get(path);
+    // The shell contains no room data. A same-origin request checks access after
+    // navigation, including when a link was opened from another site or app.
+    if (asset && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': asset.type }); res.end(asset.bytes); return;
+    }
     if (!access.player(req.headers.cookie)) return send(401);
     if (req.url === '/session' && req.method === 'GET') return send(204);
+    if (path === '/room-qr' && req.method === 'GET') {
+      const code = new URL(req.url!, options.origin).searchParams.get('room') ?? '';
+      if (!roomCode.test(code)) return send(400);
+      try {
+        const svg = await QRCode.toString(new URL(`/?room=${code}`, options.origin).href, { type: 'svg', errorCorrectionLevel: 'M' });
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml' }); res.end(svg); return;
+      } catch { return send(500); }
+    }
     return send(404);
   });
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2048, perMessageDeflate: false });
@@ -74,6 +100,7 @@ export function createGameServer(options: Options) {
         if (binary) throw new Error('bad_action');
         const action = object(JSON.parse(bytes.toString()));
         if (typeof action.requestId === 'string' && action.requestId.length <= 64) requestId = action.requestId;
+        if (action.type === 'ping') { send(peer, { type: 'pong' }); return; }
         const room = action.type === 'create' ? rooms.create(player)
           : action.type === 'join' && typeof action.code === 'string' ? rooms.join(action.code.trim().toUpperCase(), player)
           : action.type === 'start' && peer.code ? rooms.start(peer.code, player)

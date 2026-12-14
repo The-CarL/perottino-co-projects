@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pass the Plot</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header><p class="eyebrow">Private playtest</p><h1>Pass the Plot</h1></header>
+    <p id="status" role="status">Checking access…</p>
+    <p id="notice" role="alert"></p>
+    <noscript>This playtest requires JavaScript.</noscript>
+    <section id="access" hidden>
+      <h2>Enter your playtest invite</h2>
+      <p>Your personal invite is separate from the room code. Do not share it.</p>
+      <form id="invite-form">
+        <label for="invite">Playtest invite</label>
+        <input id="invite" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <button id="unlock">Continue</button>
+      </form>
+    </section>
+    <section id="lobby" hidden>
+      <h2>Find your room</h2>
+      <form id="join-form">
+        <label for="code">Room code</label>
+        <input id="code" autocapitalize="characters" autocomplete="off" spellcheck="false" maxlength="8" required>
+        <button id="join">Join room</button>
+      </form>
+      <button id="create" type="button" class="secondary">Create a room</button>
+    </section>
+    <section id="room" hidden>
+      <h2>Room <span id="room-code"></span></h2>
+      <p id="count"></p>
+      <details id="share">
+        <summary>Share room link and QR</summary>
+        <p>Share only with approved players. They still need their own invite.</p>
+        <label for="room-link">Room link</label>
+        <input id="room-link" type="url" readonly>
+        <button id="copy" type="button" class="secondary">Copy room link</button>
+        <img id="qr" alt="QR code for the room link" width="192" height="192" hidden>
+      </details>
+      <div id="round"></div>
+      <button id="start" type="button" hidden>Start round</button>
+      <button id="leave" type="button" class="secondary">Back to room entry</button>
+    </section>
+  </main>
+</body>
+</html>

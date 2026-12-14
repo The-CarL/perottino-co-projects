@@ -73,6 +73,36 @@ test('HTTP and WebSocket access require an invite session, independent of room c
   } finally { await g.close(); }
 });
 
+test('mobile shell is credential-free; QR and heartbeat require an invite session', { timeout: 8_000 }, async () => {
+  const invite = token();
+  const g = await launch([invite]);
+  try {
+    const base = `http://${g.base}`;
+    const response = await fetch(`${base}/?room=ABC12345`);
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-security-policy')!, /connect-src 'self' wss:\/\/plot\.example\.test/);
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    const html = await response.text();
+    assert.match(html, /<meta name="viewport"/);
+    assert.match(html, /src="\/app\.js"/);
+    assert(!html.includes(invite));
+    const qrPath = `${base}/room-qr?room=ABC12345`;
+    assert.equal((await fetch(qrPath)).status, 401);
+    const cookie = await g.getCookie(invite);
+    const headers = { Cookie: cookie };
+    assert.equal((await fetch(`${base}/room-qr?room=bad`, { headers })).status, 400);
+    const qr = await fetch(qrPath, { headers });
+    assert.equal(qr.status, 200);
+    assert.equal(qr.headers.get('content-type'), 'image/svg+xml');
+    assert.match(await qr.text(), /^<svg/);
+    const ws = g.socket(cookie);
+    await once(ws, 'open');
+    const pong = once(ws, 'message');
+    ws.send(JSON.stringify({ type: 'ping' }));
+    assert.deepEqual(JSON.parse(String((await pong)[0])), { type: 'pong' });
+  } finally { await g.close(); }
+});
+
 test('20 connected test players across three rooms; WebSocket reconnect restores a private choice', { timeout: 10_000 }, async () => {
   const invites = Array.from({ length: 20 }, token);
   const g = await launch(invites);

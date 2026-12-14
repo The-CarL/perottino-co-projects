@@ -11,10 +11,12 @@
     "start": "node dist/src/main.js"
   },
   "dependencies": {
+    "qrcode": "1.5.4",
     "ws": "8.23.2"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
+    "@types/qrcode": "1.5.6",
     "@types/ws": "8.18.2",
     "typescript": "6.0.3"
   }
