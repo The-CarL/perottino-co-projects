@@ -16,6 +16,27 @@ For a manual local server, run `npm run build` and `npm start` with a distinct r
 
 The static invite-entry shell is unauthenticated and contains no player, room, or game data. The QR, session check, and WebSocket require a valid session. Room links identify a room, not a player. A refresh, foreground return, or socket interruption reconnects and requests a fresh personalized snapshot; the client does not resend unconfirmed create, start, or choice commands. Back to room entry does not remove a seat or transfer host ownership in this prototype.
 
+### Automated browser smoke
+
+On a supported Playwright host, run these from this directory. Install the browser OS dependencies if needed (on supported Linux, add `--with-deps` to the install command if you have permission to install system packages).
+
+```sh
+npm ci
+npm run build
+npm ci --prefix test/browser
+(cd test/browser && npx --no-install playwright-core install chromium webkit)
+npm run smoke --prefix test/browser -- chromium
+npm run smoke --prefix test/browser -- webkit
+```
+
+Each run starts a disposable loopback server with synthetic invites and uses three independent, phone-sized browser contexts. It checks QR rendering, rejection of a room code in place of an invite, link and manual-code joins, choice privacy before reveal, choice and seat recovery after reload and simulated offline/online, and the shared reveal. It does not exercise a phone camera, OS backgrounding, real mobile network transitions, or staging TLS. Run those separately on physical iPhone Safari and Android Chrome before reporting device coverage.
+
+### Physical device acceptance (after staging and invites are approved)
+
+- On each device, open the HTTPS room link from a messaging app and scan a room QR with the system camera. Both should reach the right room only after sign-in with an approved invite. In a fresh browser session, also join by typing the room code. Time each normal join from link, scan, or code entry to arrival in the room; record whether it took under 60 seconds.
+- In a 4–6-person placeholder round, submit a choice on each platform. Refresh, background and resume the browser, and briefly disconnect and restore the network on each. Verify the same seat and choice return, with no extra seats and no other player's choice visible before reveal. While one device is disconnected, have the remaining players submit; verify the returning device sees the current phase and the same reveal totals.
+- Record the candidate SHA, browser and OS versions, join times, and pass/fail for each flow. Keep invite values out of notes and screenshots.
+
 ## Protocol
 
 - Same-origin `POST /session` with JSON `{ "token": "…" }` exchanges an allowlisted invite for an HTTP-only cookie; `GET /session` verifies the cookie. A room code cannot grant site access.
