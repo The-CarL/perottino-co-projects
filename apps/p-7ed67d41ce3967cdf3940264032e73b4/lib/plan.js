@@ -1,11 +1,13 @@
 'use strict';
 
+const { findConflicts } = require('../public/conflicts');
+
 class InvalidPlan extends Error {}
 
 function scorePlan(program, input) {
-  if (!input || !Array.isArray(input.ids) || input.walk !== false ||
+  if (!input || !Array.isArray(input.ids) || (input.walk !== undefined && typeof input.walk !== 'boolean') ||
       !Number.isSafeInteger(input.budget) || input.budget < 0) {
-    throw new InvalidPlan('Expected session IDs, a nonnegative whole-dollar budget, and walk: false.');
+    throw new InvalidPlan('Expected session IDs, a nonnegative whole-dollar budget, and an optional boolean walk flag.');
   }
 
   const sessionsById = new Map(program.map(session => [session.id, session]));
@@ -17,19 +19,7 @@ function scorePlan(program, input) {
   }
 
   const total = selected.reduce((sum, session) => sum + session.price, 0);
-  const conflicts = [];
-  // HH:MM is zero-padded and all sessions are on the same festival day.
-  // Half-open intervals allow one session to end exactly when another begins.
-  for (let i = 0; i < selected.length; i++) {
-    const a = selected[i];
-    for (let j = i + 1; j < selected.length; j++) {
-      const b = selected[j];
-      if (a.start < b.end && b.start < a.end) {
-        conflicts.push({ ids: [a.id, b.id], type: 'overlap' });
-      }
-    }
-  }
-  return { total, remaining: input.budget - total, conflicts };
+  return { total, remaining: input.budget - total, conflicts: findConflicts(selected, input.walk) };
 }
 
 module.exports = { InvalidPlan, scorePlan };

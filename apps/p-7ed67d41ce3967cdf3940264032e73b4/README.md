@@ -2,6 +2,12 @@
 
 Field Day is a fictional one-day maker festival on June 12, 2027. The demo uses only synthetic content. A Node.js 22 Lambda serves the site and both same-origin APIs from one Function URL.
 
+## Walking buffer
+
+The planner remembers the walking-buffer setting with the existing selections and budget on the same origin. It is off for new plans and older saves without the setting. Enabling it flags tight connections immediately without changing the itinerary or budget.
+
+`POST /api/plan` accepts `{ ids, budget, walk? }`, with `walk` an optional boolean (default `false`). Overlaps always return `{ ids, type: "overlap" }`. With `walk: true`, a non-overlapping gap under 15 minutes between different venues returns `{ ids, type: "walking", gapMinutes }`, with the IDs in chronological order. Exactly 15 minutes and same-venue adjacency are allowed. Run `node --test` from this directory to check the API and planner.
+
 ## Build and release
 
 Use the approved **full SHA of the shared PR head**, not a working tree or moving branch name. From the project directory in the authorized checkout, with Git, Bash, Python 3, Node.js 22+ and AWS CLI:

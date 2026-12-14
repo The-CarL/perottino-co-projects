@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Field Day — Make a day of it</title>
   <link rel="stylesheet" href="/styles.css">
+  <script defer src="/conflicts.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -35,6 +36,9 @@
         </dl>
         <p id="plan-status" role="status"></p>
         <button id="retry-plan" type="button" hidden>Retry plan check</button>
+        <label class="walk-option"><input id="walk" type="checkbox" aria-describedby="walk-help"> Allow 15 minutes to walk between venues</label>
+        <p id="walk-help">Flags gaps under 15 minutes between venues. Your selections and budget stay the same.</p>
+        <p id="conflict-status" role="status"></p>
         <a href="#itinerary-heading" class="jump">View my plan ↓</a>
       </section>
       <section class="program" aria-labelledby="program-heading">

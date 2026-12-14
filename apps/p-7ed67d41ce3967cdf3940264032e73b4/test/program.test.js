@@ -11,8 +11,8 @@ const request = (method, rawPath, input) => handler({
   body: input === undefined ? undefined : JSON.stringify(input),
 });
 
-async function plan(ids) {
-  const response = await request('POST', '/api/plan', { ids, budget: 50, walk: false });
+async function plan(ids, settings = { walk: false }) {
+  const response = await request('POST', '/api/plan', { ids, budget: 50, ...settings });
   assert.equal(response.statusCode, 200);
   return JSON.parse(response.body);
 }
@@ -57,6 +57,20 @@ for (const [label, ids] of [
   });
 }
 
+for (const [label, ids, expected] of [
+  ['same-venue adjacency', ['stamp-lab', 'ink-mix'], []],
+  ['cross-venue adjacency', ['ink-mix', 'sound-map'], [{ ids: ['ink-mix', 'sound-map'], type: 'walking', gapMinutes: 0 }]],
+  ['10-minute cross-venue gap in reverse selection order', ['fold-joint', 'ink-mix'], [{ ids: ['ink-mix', 'fold-joint'], type: 'walking', gapMinutes: 10 }]],
+  ['15-minute cross-venue gap', ['zine-swap', 'desk-synth'], []],
+  ['overlap', ['ink-mix', 'pocket-radio'], [{ ids: ['ink-mix', 'pocket-radio'], type: 'overlap' }]],
+]) {
+  test(`POST /api/plan handles ${label} with omitted, false, and true walk`, async () => {
+    const off = await plan(ids);
+    assert.deepEqual(await plan(ids, {}), off);
+    assert.deepEqual(await plan(ids, { walk: true }), { ...off, conflicts: expected });
+  });
+}
+
 test('scores the real free, exact-budget, and over-budget itineraries', async () => {
   const exact = ['stamp-lab', 'desk-synth', 'paper-relief'];
   assert.deepEqual(await plan(['stamp-lab']), { total: 0, remaining: 50, conflicts: [] });
@@ -68,6 +82,7 @@ test('serves the real HTML, stylesheet and browser script from the packaged asse
   for (const [path, contentType, marker] of [
     ['/', 'text/html', /Field<br>Day/],
     ['/styles.css', 'text/css', /\.poster h1/],
+    ['/conflicts.js', 'text/javascript', /function findConflicts/],
     ['/app.js', 'text/javascript', /fetch\('\/api\/plan'/],
   ]) {
     const response = await request('GET', path);

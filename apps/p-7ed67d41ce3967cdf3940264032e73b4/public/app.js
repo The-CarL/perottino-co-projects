@@ -11,12 +11,15 @@ let byId = new Map();
 let loaded = false;
 let pendingScore;
 let budget = 50;
+let walk = false;
 try {
   const saved = JSON.parse(localStorage.getItem(storageKey));
+  walk = saved?.walk === true;
   if (isBudget(saved?.budget)) budget = saved.budget;
   if (Array.isArray(saved?.ids)) ids = new Set(saved.ids.filter(id => typeof id === 'string'));
 } catch { /* The planner still works in this tab if storage is unavailable. */ }
 $('budget').value = budget;
+$('walk').checked = walk;
 
 const duration = session => `${session.start}–${session.end}`;
 const price = session => session.price ? currency(session.price) : 'Free';
@@ -28,7 +31,7 @@ const node = (tag, text, className) => {
 };
 
 function save() {
-  try { localStorage.setItem(storageKey, JSON.stringify({ ids: [...ids], budget })); }
+  try { localStorage.setItem(storageKey, JSON.stringify({ ids: [...ids], budget, walk })); }
   catch { /* Keep editing even when storage is unavailable. */ }
 }
 
@@ -82,6 +85,33 @@ function renderLists() {
   const selected = sessions.filter(s => ids.has(s.id));
   $('selected').replaceChildren(...selected.map(s => card(s, true)));
   $('itinerary-empty').hidden = selected.length > 0;
+  renderConflicts();
+}
+
+function renderConflicts() {
+  if (!loaded) return;
+  const { findConflicts, walkingMinutes } = fieldDayConflicts;
+  const conflicts = findConflicts(sessions.filter(s => ids.has(s.id)), walk);
+  const details = conflicts.map(({ ids: [a, b], type, gapMinutes }) => {
+    const [first, second] = [byId.get(a), byId.get(b)];
+    if (type === 'walking') {
+      const gap = gapMinutes === 0 ? 'back-to-back' : `${gapMinutes} ${gapMinutes === 1 ? 'minute' : 'minutes'} apart`;
+      return node('li', `Tight connection: ${first.title} → ${second.title} (${gap}; allow ${walkingMinutes} minutes to walk).`);
+    }
+    const end = first.end < second.end ? first.end : second.end;
+    return node('li', `${first.title} and ${second.title} overlap ${second.start}–${end}.`);
+  });
+  $('conflicts').replaceChildren(...details);
+  const tight = conflicts.filter(conflict => conflict.type === 'walking').length;
+  const overlaps = conflicts.length - tight;
+  const summary = [];
+  if (overlaps) summary.push(`${overlaps} time ${overlaps === 1 ? 'overlap' : 'overlaps'}`);
+  if (tight) summary.push(`${tight} tight ${tight === 1 ? 'connection' : 'connections'}`);
+  const message = summary.length ? `${summary.join(' and ')}. See your itinerary.`
+    : walk ? 'No time overlaps or tight connections.' : 'No time overlaps.';
+  const status = $('conflict-status');
+  if (status.textContent !== message) status.textContent = message;
+  status.classList.toggle('warning', conflicts.length > 0);
 }
 
 function status(text, warning = false) {
@@ -89,45 +119,39 @@ function status(text, warning = false) {
   $('plan-status').classList.toggle('warning', warning);
 }
 
-async function score() {
+async function score({ keepTotals = false } = {}) {
   if (!loaded) return;
   pendingScore?.abort();
   $('retry-plan').hidden = true;
-  $('total').textContent = '—';
-  $('remaining').textContent = '—';
-  $('remaining').classList.remove('warning');
-  $('conflicts').replaceChildren();
+  if (!keepTotals) {
+    $('total').textContent = '—';
+    $('remaining').textContent = '—';
+    $('remaining').classList.remove('warning');
+  }
   if (!isBudget($('budget').valueAsNumber)) {
     status('Plan check paused until the budget is valid.');
     return;
   }
   const controller = new AbortController();
   pendingScore = controller;
-  status('Checking your plan…');
+  if (!keepTotals) status('Checking your plan…');
   try {
     const response = await fetch('/api/plan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: [...ids], budget, walk: false }),
+      body: JSON.stringify({ ids: [...ids], budget, walk }),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error('Plan check failed');
     const plan = await response.json();
     if (controller.signal.aborted) return;
-    const conflicts = plan.conflicts.map(({ ids: [a, b] }) => {
-      const [first, second] = [byId.get(a), byId.get(b)].sort((x, y) => x.start.localeCompare(y.start));
-      const end = first.end < second.end ? first.end : second.end;
-      return node('li', `${first.title} and ${second.title} overlap ${second.start}–${end}.`);
-    });
-    $('conflicts').replaceChildren(...conflicts);
     $('total').textContent = currency(plan.total);
     $('remaining').textContent = currency(plan.remaining);
     const over = plan.remaining < 0;
     $('remaining').classList.toggle('warning', over);
     const budgetStatus = over ? `${currency(-plan.remaining)} over budget`
       : plan.remaining === 0 ? 'Exactly on budget' : `${currency(plan.remaining)} left in your budget`;
-    const overlapStatus = conflicts.length ? `${conflicts.length} time ${conflicts.length === 1 ? 'overlap' : 'overlaps'}` : 'No time overlaps';
-    status(`${budgetStatus}. ${overlapStatus}.`, over || conflicts.length > 0);
+    status(`${budgetStatus}.`, over);
   } catch {
     if (controller.signal.aborted) return;
     status('Could not check the plan. Your selections are unchanged.', true);
@@ -176,5 +200,11 @@ $('budget').addEventListener('input', () => {
   score();
 });
 $('retry-program').addEventListener('click', loadProgram);
-$('retry-plan').addEventListener('click', score);
+$('walk').addEventListener('change', () => {
+  walk = $('walk').checked;
+  save();
+  renderConflicts();
+  score({ keepTotals: true });
+});
+$('retry-plan').addEventListener('click', () => score());
 loadProgram();

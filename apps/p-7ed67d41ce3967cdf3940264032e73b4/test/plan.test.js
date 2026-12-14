@@ -38,5 +38,7 @@ test('rejects unknown selections and malformed budgets or walk flags', () => {
   assert.throws(() => plan(['missing']), InvalidPlan);
   assert.throws(() => plan(['a'], -1), InvalidPlan);
   assert.throws(() => plan(['a'], '50'), InvalidPlan);
-  assert.throws(() => scorePlan(program, { ids: [], budget: 50, walk: true }), InvalidPlan);
+  for (const walk of [null, 0, 'true']) {
+    assert.throws(() => scorePlan(program, { ids: [], budget: 50, walk }), InvalidPlan);
+  }
 });
