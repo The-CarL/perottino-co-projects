@@ -28,6 +28,6 @@ The pilot table has a fixed initial throughput of 3 reads and 3 writes per secon
 
 ## Mobile UI and local smoke test
 
-Run `NODE_PATH=/app/node_modules node --test *.test.js` in the employee workspace. The UI test uses four independent, touch-enabled Chromium contexts and an in-memory store. It covers guest join, host-only start, member refresh, pre-reveal response privacy and consistent reveal and score. To capture synthetic UX review screens, set `SECRET_PICK_SCREENSHOTS` to a local output directory. The screenshots are not evidence of live DynamoDB, physical-phone behavior, or cellular connectivity.
+Run `NODE_PATH=/app/node_modules node --test *.test.js` in the employee workspace. The UI test uses four independent, touch-enabled Chromium contexts and an in-memory store. It covers copying the actual invite from the clipboard, manual selection when clipboard writes are denied (including while the lobby count changes), guest join, host-only start, member refresh, pre-reveal response privacy and consistent reveal and score. On physical phones, verify both pasting the copied invite into a message and selecting/copying the visible link manually. To capture synthetic UX review screens, set `SECRET_PICK_SCREENSHOTS` to a local output directory. The screenshots are not evidence of live DynamoDB, physical-phone behavior, or cellular connectivity.
 
 This one-turn slice uses one prompt and three options bundled in the client. There are no in-game model calls or model credentials. Employee-agent inference and hosting charges are separate.

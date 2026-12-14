@@ -1,7 +1,7 @@
 'use strict';
 
 const html = `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Secret Pick</title><link rel="stylesheet" href="/game.css"><script defer src="/game.js"></script>
-<main><header><strong>Game Night</strong><small>Secret Pick · One turn</small></header><h1 id="title">Secret Pick</h1><p id="hint"></p><p id="progress" role="status"></p><div id="actions"></div><p id="error" role="status"></p><footer id="build"></footer></main></html>`;
+<main><header><strong>Game Night</strong><small>Secret Pick · One turn</small></header><h1 id="title">Secret Pick</h1><p id="hint"></p><p id="progress" role="status"></p><div id="actions"></div><p id="notice" role="status"></p><p id="error" role="status"></p><footer id="build"></footer></main></html>`;
 const css = `*{box-sizing:border-box}body{margin:0;background:#140f24;color:#f8f4ff;font:1.05rem/1.5 system-ui,sans-serif}main{max-width:30rem;margin:auto;padding:1.25rem}header{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:space-between;border-bottom:1px solid #796b92;padding-bottom:1rem}small,footer,#progress{color:#d8caed}h1{line-height:1.15}#actions{display:grid;gap:.65rem}input,button{display:block;width:100%;min-height:48px;padding:.6rem .8rem;border-radius:.6rem;font:inherit}input{border:1px solid #9888b1;background:#fff;color:#140f24}button{background:#dfcdfc;color:#1b0c33;border:1px solid #dfcdfc;font-weight:700;text-align:left}button:disabled{opacity:.65}button:focus-visible,input:focus-visible{outline:3px solid #ffe18e;outline-offset:2px}#error{color:#ffd0cb}footer{font-size:.75rem;overflow-wrap:anywhere}`;
 
 function client() {
@@ -16,7 +16,7 @@ function client() {
   function button(label, action, disabled = false) {
     const b = document.createElement('button');
     b.textContent = label; b.disabled = disabled || busy;
-    b.addEventListener('click', action); el('actions').append(b);
+    b.addEventListener('click', action); el('actions').append(b); return b;
   }
   function field(label, type, value = '') {
     const wrapper = document.createElement('label'); wrapper.textContent = label;
@@ -45,13 +45,16 @@ function client() {
   }
   async function poll() {
     if (busy || document.hidden) return;
-    const before = state?.revision;
+    const before = state?.revision, stage = state?.stage;
     try {
       await request();
       if (busy) return;
       if (failures) text('error', '');
       failures = 0;
-      if (before !== state.revision) render();
+      if (before !== state.revision) {
+        if (stage === 'lobby' && state.stage === 'lobby' && el('lobby-count')) updateLobby();
+        else render();
+      }
     } catch (e) {
       if (busy) return;
       if (e.status === 404) { clearTimeout(timer); text('error', e.message); el('actions').replaceChildren(); state = null; return; }
@@ -61,7 +64,7 @@ function client() {
   }
   async function act(action, payload, key) {
     if (busy) return;
-    busy = true; clearTimeout(timer); text('error', '');
+    busy = true; clearTimeout(timer); text('error', ''); text('notice', '');
     el('actions').querySelectorAll('button').forEach(b => { b.disabled = true; });
     let navigating = false;
     try {
@@ -77,6 +80,14 @@ function client() {
       if (!navigating) { busy = false; render(); schedule(); }
     }
   }
+  function updateLobby() {
+    const full = state.players.length === 4;
+    text('hint', state.isHost
+      ? (full ? 'All four are here. Start the turn.' : 'Send this link to three friends. Start when 4 of 4 have joined.')
+      : 'The host starts when all four have joined.');
+    text('lobby-count', `${state.players.length} of 4 joined`);
+    if (state.isHost) el('start-turn').disabled = !full || busy;
+  }
   function render() {
     el('actions').replaceChildren(); text('progress', '');
     if (!state && !room) {
@@ -91,25 +102,41 @@ function client() {
     const host = state.isHost;
     text('progress', `You’re Player ${state.you}${host ? ' · Host' : ''}`);
     if (state.stage === 'lobby') {
-      text('title', 'Invite your friends');
-      text('hint', `${state.players.length} of 4 in the room. ${host ? 'Share this link and start when everyone joins.' : 'The host starts once all four players join.'}`);
+      text('title', host ? 'Invite your friends' : 'You’re in');
       if (host) {
-        const invite = field('Room link', 'url', url(room));
         button('Copy invite link', async () => {
-          try { await navigator.clipboard.writeText(invite.value); text('error', 'Invite link copied.'); }
-          catch { invite.select(); text('error', 'Copy the selected link to invite friends.'); }
+          try {
+            await navigator.clipboard.writeText(url(room));
+            if (state?.stage === 'lobby') text('notice', 'Invite link copied. Paste it into a message to your friends.');
+          } catch {
+            const invite = el('actions').querySelector('input[type="url"]');
+            if (!invite) return;
+            invite.focus(); invite.select();
+            text('notice', 'Copy the selected link, then paste it into a message. On a phone, touch and hold the link if needed.');
+          }
         });
-        button('Start turn', () => act('start', {}), state.players.length !== 4);
+        field('Room link', 'url', url(room));
       }
+      const count = document.createElement('div');
+      count.setAttribute('role', 'status');
+      count.id = 'lobby-count';
+      el('actions').append(count);
+      if (host) button('Start turn', () => act('start', {})).id = 'start-turn';
+      updateLobby();
     } else if (state.stage === 'picking') {
       const locked = state.players.filter(p => p.picked).length;
       if (state.picked) {
         text('title', 'Locked in');
-        text('hint', locked === 4 ? (host ? 'Everyone is ready. Reveal the answer and scores.' : 'Everyone is ready. Wait for the host to reveal.') : `Waiting for ${4 - locked} more. Choices stay hidden until the reveal.`);
+        const remaining = 4 - locked;
+        const waiting = remaining ? `Waiting for ${remaining} ${remaining === 1 ? 'player' : 'players'}.` : 'Everyone is locked in.';
+        const next = host
+          ? (remaining ? 'Reveal unlocks when everyone is locked in.' : 'Reveal and score when you’re ready.')
+          : 'No action needed. The host reveals when everyone is locked in.';
+        text('hint', `${waiting} Choices stay hidden until the reveal. ${next}`);
         if (host) button('Reveal and score', () => act('reveal', {}), locked !== 4);
       } else {
         text('title', host ? 'Make your secret pick' : 'Predict Player 1’s pick');
-        text('hint', 'What would Player 1 choose for a night with friends? Tap once to lock in your choice.');
+        text('hint', (host ? 'What would you choose for a night with friends?' : 'Which option do you think the host will choose?') + ' Tap once to lock it in.');
         labels.forEach((label, i) => button(label, () => act('pick', {pick: i + 1})));
       }
     } else {

@@ -41,14 +41,33 @@ test('four mobile browser contexts share one turn; member refresh, privacy, perm
   await host.getByLabel('Pilot host key').fill(pilot);
   await host.getByRole('button', {name: 'Create room'}).click();
   await host.waitForURL(/#room=[a-f0-9]{24}$/);
-  const invite = await host.getByLabel('Room link').inputValue();
+  const copy = host.getByRole('button', {name: 'Copy invite link'});
+  assert.equal(await host.locator('#actions > :first-child').textContent(), 'Copy invite link');
+  assert.ok(await host.getByRole('button', {name: 'Start turn'}).isDisabled());
+  await host.context().grantPermissions(['clipboard-read', 'clipboard-write'], {origin});
+  await copy.click();
+  await host.getByText(/Invite link copied/).waitFor();
+  const invite = await host.evaluate(() => navigator.clipboard.readText());
   assert.match(invite, /#room=[a-f0-9]{24}$/);
   assert.equal(invite, host.url());
+  await host.evaluate(() => {
+    navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+  });
+  await copy.click();
+  await host.getByText(/Copy the selected link/).waitFor();
+  const isSelected = () => host.getByLabel('Room link').evaluate(input =>
+    document.activeElement === input && input.selectionStart === 0 && input.selectionEnd === input.value.length);
+  assert.ok(await isSelected());
   await shot(host, '01-host-lobby');
   await Promise.all(guests.map(async p => {
     await p.goto(invite); await p.getByRole('button', {name: 'Join room'}).click();
-    await p.getByRole('heading', {name: 'Invite your friends'}).waitFor();
+    await p.getByRole('heading', {name: 'You’re in'}).waitFor();
+    assert.equal(await p.locator('#hint').textContent(), 'The host starts when all four have joined.');
+    assert.equal(await p.getByRole('button', {name: 'Copy invite link'}).count(), 0);
   }));
+  await host.getByText('4 of 4 joined', {exact: true}).waitFor();
+  await host.getByText('All four are here. Start the turn.').waitFor();
+  assert.ok(await isSelected());
   const route = `${origin}/api/rooms/${invite.split('=').at(-1)}`;
   const auth = token => ({Authorization: `Bearer ${token}`});
   const tokenFor = p => p.evaluate(() => localStorage.getItem(`secret-pick:${location.hash.split('=')[1]}`));
@@ -59,12 +78,18 @@ test('four mobile browser contexts share one turn; member refresh, privacy, perm
   await host.getByRole('button', {name: 'Start turn'}).click();
   await host.getByRole('heading', {name: 'Make your secret pick'}).waitFor();
   await guests[0].getByRole('heading', {name: 'Predict Player 1’s pick'}).waitFor();
+  assert.equal(await host.locator('#hint').textContent(), 'What would you choose for a night with friends? Tap once to lock it in.');
+  assert.equal(await guests[0].locator('#hint').textContent(), 'Which option do you think the host will choose? Tap once to lock it in.');
   await shot(host, '02-secret-pick');
   await shot(guests[0], '03-prediction');
   await host.getByRole('button', {name: 'Board game night'}).click();
   await host.getByRole('heading', {name: 'Locked in'}).waitFor();
+  assert.match(await host.locator('#hint').textContent(), /Waiting for 3 players.*Reveal unlocks when everyone is locked in/);
+  assert.ok(await host.getByRole('button', {name: 'Reveal and score'}).isDisabled());
   await shot(host, '04-locked-in');
-  await Promise.all(guests.map((p, i) => p.getByRole('button', {name: i === 0 ? 'Board game night' : 'Late-night diner'}).click()));
+  await Promise.all(guests.slice(0, 2).map((p, i) => p.getByRole('button', {name: i === 0 ? 'Board game night' : 'Late-night diner'}).click()));
+  await guests[0].getByText(/Waiting for 1 player\. Choices stay hidden until the reveal\. No action needed\./).waitFor();
+  await guests[2].getByRole('button', {name: 'Late-night diner'}).click();
   await guests[0].getByRole('heading', {name: 'Locked in'}).waitFor();
   await guests[0].reload();
   await guests[0].getByRole('heading', {name: 'Locked in'}).waitFor();
