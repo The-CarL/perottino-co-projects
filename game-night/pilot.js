@@ -10,4 +10,5 @@ const api = makeRooms({
   createKey: process.env.GAME_NIGHT_PILOT_KEY,
 });
 
-exports.handler = event => event.rawPath === '/api/rooms' || event.rawPath.startsWith('/api/rooms/') ? api(event) : page(event, process.env.GAME_NIGHT_BUILD);
+// Both asset and API routes use the same promise-based Lambda response contract.
+exports.handler = async event => event.rawPath === '/api/rooms' || event.rawPath.startsWith('/api/rooms/') ? api(event) : page(event, process.env.GAME_NIGHT_BUILD);
