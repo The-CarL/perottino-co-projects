@@ -1,0 +1,55 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Field Day public demo, with anonymous invocation restricted to the Function URL.
+Parameters:
+  RuntimeRoleArn:
+    Type: String
+  ArtifactBucket:
+    Type: String
+  ArtifactKey:
+    Type: String
+  ReleaseSha:
+    Type: String
+    AllowedPattern: '[0-9a-f]{40}'
+Resources:
+  Planner:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref AWS::StackName
+      Runtime: nodejs22.x
+      Handler: index.handler
+      Role: !Ref RuntimeRoleArn
+      MemorySize: 128
+      Timeout: 5
+      Environment:
+        Variables:
+          RELEASE_SHA: !Ref ReleaseSha
+      Code:
+        S3Bucket: !Ref ArtifactBucket
+        S3Key: !Ref ArtifactKey
+  PublicUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Planner.Arn
+      AuthType: NONE
+      InvokeMode: BUFFERED
+  PublicUrlPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: PublicUrl
+    Properties:
+      FunctionName: !Ref Planner
+      Action: lambda:InvokeFunctionUrl
+      Principal: '*'
+      FunctionUrlAuthType: NONE
+  PublicInvokeViaUrlPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: PublicUrl
+    Properties:
+      FunctionName: !Ref Planner
+      Action: lambda:InvokeFunction
+      Principal: '*'
+      InvokedViaFunctionUrl: true
+Outputs:
+  FunctionUrl:
+    Value: !GetAtt PublicUrl.FunctionUrl
+  Release:
+    Value: !Ref ReleaseSha
