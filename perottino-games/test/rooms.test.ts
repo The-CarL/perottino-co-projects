@@ -51,3 +51,29 @@ test('restart preserves seat and choice; reveal has only aggregates and old acti
     assert.throws(() => rooms.choose(code, 'guest', 2, round), /stale_round/);
   } finally { rooms.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a room blocked on an absent player can be replaced with a fresh room', () => {
+  const rooms = new Rooms(':memory:');
+  try {
+    const { code: original } = rooms.create('host');
+    for (const player of ['guest', 'third', 'absent']) rooms.join(original, player);
+    const originalRound = rooms.start(original, 'host').roundId!;
+    for (const player of ['host', 'guest', 'third']) rooms.choose(original, player, 0, originalRound);
+    const waiting = view(rooms.join(original, 'host'), 'host');
+    assert.equal(waiting.round?.stage, 'choosing');
+    assert.equal(waiting.round?.submitted, 3);
+    assert.equal(waiting.count, 4);
+    assert.throws(() => rooms.start(original, 'host'), /round_in_progress/);
+
+    const { code: replacement } = rooms.create('host');
+    assert.notEqual(replacement, original);
+    for (const player of ['guest', 'third']) rooms.join(replacement, player);
+    const restarted = rooms.start(replacement, 'host');
+    assert.equal(view(restarted, 'host').round?.submitted, 0);
+    for (const player of ['host', 'guest', 'third']) rooms.choose(replacement, player, 1, restarted.roundId!);
+    const recovered = view(rooms.join(replacement, 'host'), 'host');
+    assert.equal(recovered.count, 3);
+    assert.equal(recovered.round?.stage, 'revealed');
+    assert.deepEqual(recovered.round?.totals, [0, 3, 0]);
+  } finally { rooms.close(); }
+});

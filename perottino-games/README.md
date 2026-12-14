@@ -33,9 +33,20 @@ Each run starts a disposable loopback server with synthetic invites and uses thr
 
 ### Physical device acceptance (after staging and invites are approved)
 
-- On each device, open the HTTPS room link from a messaging app and scan a room QR with the system camera. Both should reach the right room only after sign-in with an approved invite. In a fresh browser session, also join by typing the room code. Time each normal join from link, scan, or code entry to arrival in the room; record whether it took under 60 seconds.
-- In a 4–6-person placeholder round, submit a choice on each platform. Refresh, background and resume the browser, and briefly disconnect and restore the network on each. Verify the same seat and choice return, with no extra seats and no other player's choice visible before reveal. While one device is disconnected, have the remaining players submit; verify the returning device sees the current phase and the same reveal totals.
-- Record the candidate SHA, browser and OS versions, join times, and pass/fail for each flow. Keep invite values out of notes and screenshots.
+- On both physical iPhone Safari and Android Chrome, start each entry check with no existing session (clear staging site data or use a fresh browser context). Open the HTTPS room link from a messaging app, scan the room QR with the system camera, and enter the eight-character code manually from the staging home page in separate checks. For each route, verify the code or link alone is insufficient and an approved invite is required. After sign-in, confirm the intended room code and time the join against the 60-second target.
+- In a 4–6-person placeholder round on each platform, submit a choice and wait to see **Your choice** before interrupting the browser. Have another player hold their submission so the round stays open. Separately test refresh, switching away from the browser and back, and going offline and back online. Each time, confirm the room code, round ID (from the personalized state snapshot, if collecting protocol evidence), displayed choice, and seat count are unchanged; don't submit again. Verify no other player's choice is visible.
+- Repeat a disconnect after a confirmed choice, but let the remaining players submit while the device is offline. On return, verify it rejoins without taking another seat and shows the same reveal totals as the host; those totals should include the returning player's choice exactly once. Run this on both platforms.
+- Record the candidate SHA, devices, browser and OS versions, join times, and pass/fail for each flow. Keep invite values and session cookies out of notes and screenshots.
+
+### Host recovery if a player does not return
+
+A disconnect does not free a seat. If the player already submitted, their choice still counts; let the other players submit normally. If the player did not submit, the prototype waits indefinitely. There is no kick, timeout, force-reveal, or same-room reset while choosing.
+
+1. Give the player a chance to reconnect with the same invite and original room link. If they are gone for good, tell the group that the unfinished round is abandoned and its choices will not carry over.
+2. Choose **Back to room entry → Create a room**. If the host is the one who left, any remaining approved participant can create the replacement room and become its host.
+3. Share the **new** room link, QR, or code with the remaining approved players only. They reuse their existing invites. Start a fresh round when at least three active players have joined; if fewer remain, end the session. The old room remains stored, so don't redistribute its code.
+
+During device acceptance, rehearse this with one non-submitting player dropping out. Confirm the old room still waits, then verify the replacement room starts and reveals with the remaining group. Record the interrupted round separately; do not count the restart as a completed original round.
 
 ## Protocol
 
