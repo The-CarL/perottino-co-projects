@@ -21,7 +21,7 @@ if args.pilot:
     }}
     page['Environment']['Variables'].update(GAME_NIGHT_TABLE={'Ref': 'Rooms'}, GAME_NIGHT_PILOT_KEY={'Ref': 'PilotKey'})
     sources = []
-    for name in ('index', 'rooms', 'dynamo', 'pilot'):
+    for name in ('ui', 'rooms', 'dynamo', 'pilot'):
         source = (root / f'{name}.js').read_text()
         sources.append(f'  "./{name}": (require, exports) => {{\n{source}\n  }},')
     page['Code']['ZipFile'] = '\n'.join([
