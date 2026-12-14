@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Field Day — Make a day of it</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="frame">
+    <header class="poster">
+      <p class="eyebrow">A one-day maker festival</p>
+      <h1>Field<br>Day</h1>
+      <div class="badges">
+        <p class="ticket">Saturday<br><time datetime="2027-06-12">June 12, 2027</time></p>
+        <p class="stamp">$50 to start</p>
+      </div>
+      <p class="tagline">Make a day of it.</p>
+      <ul class="stripe" aria-label="Festival venues">
+        <li class="print">Print Yard</li>
+        <li class="circuit">Circuit Shed</li>
+        <li class="build">Build Grove</li>
+      </ul>
+    </header>
+    <main class="layout">
+      <section class="summary panel" aria-labelledby="summary-heading">
+        <h2 id="summary-heading">Your budget</h2>
+        <label for="budget">Budget (USD)</label>
+        <input id="budget" type="number" min="0" step="1" inputmode="numeric" value="50" required aria-describedby="budget-error">
+        <p id="budget-error" class="warning" hidden>Enter a nonnegative whole-dollar budget.</p>
+        <dl class="totals">
+          <div><dt>Planned total</dt><dd id="total">—</dd></div>
+          <div><dt>Remaining</dt><dd id="remaining">—</dd></div>
+        </dl>
+        <p id="plan-status" role="status"></p>
+        <button id="retry-plan" type="button" hidden>Retry plan check</button>
+        <a href="#itinerary-heading" class="jump">View my plan ↓</a>
+      </section>
+      <section class="program" aria-labelledby="program-heading">
+        <h2 id="program-heading">The program</h2>
+        <p>All times are local festival time. Prices are in USD.</p>
+        <div class="filters">
+          <label>Theme <select id="theme"><option value="">All themes</option></select></label>
+          <label>Venue <select id="venue"><option value="">All venues</option></select></label>
+          <button id="clear" type="button">Clear filters</button>
+        </div>
+        <p id="program-status" role="status">Loading the program…</p>
+        <button id="retry-program" type="button" hidden>Retry loading program</button>
+        <ul id="sessions" class="cards"></ul>
+      </section>
+      <section class="itinerary panel" aria-labelledby="itinerary-heading">
+        <h2 id="itinerary-heading" tabindex="-1">Your itinerary</h2>
+        <ul id="conflicts" class="warning"></ul>
+        <p id="itinerary-empty">Add a session to start your day</p>
+        <ul id="selected" class="cards"></ul>
+      </section>
+      <p id="action-status" class="sr-only" role="status"></p>
+    </main>
+  </div>
+</body>
+</html>

@@ -1,0 +1,112 @@
+{
+  "sessions": [
+    {
+      "id": "stamp-lab",
+      "title": "Stamp a Pocket Poster",
+      "venue": "Print Yard",
+      "theme": "Print & Paper",
+      "start": "09:00",
+      "end": "09:45",
+      "price": 0
+    },
+    {
+      "id": "ink-mix",
+      "title": "Mix a Two-Color Ink",
+      "venue": "Print Yard",
+      "theme": "Print & Paper",
+      "start": "09:45",
+      "end": "10:30",
+      "price": 12
+    },
+    {
+      "id": "pocket-radio",
+      "title": "Build a Pocket Radio",
+      "venue": "Circuit Shed",
+      "theme": "Circuits & Sound",
+      "start": "09:30",
+      "end": "10:15",
+      "price": 22
+    },
+    {
+      "id": "sound-map",
+      "title": "Map the Sounds Around You",
+      "venue": "Circuit Shed",
+      "theme": "Circuits & Sound",
+      "start": "10:30",
+      "end": "11:00",
+      "price": 0
+    },
+    {
+      "id": "fold-joint",
+      "title": "Fold a No-Glue Joint",
+      "venue": "Build Grove",
+      "theme": "Form & Repair",
+      "start": "10:40",
+      "end": "11:20",
+      "price": 10
+    },
+    {
+      "id": "patch-denim",
+      "title": "Patch Denim by Hand",
+      "venue": "Build Grove",
+      "theme": "Form & Repair",
+      "start": "11:20",
+      "end": "12:10",
+      "price": 18
+    },
+    {
+      "id": "zine-swap",
+      "title": "Make a One-Sheet Zine",
+      "venue": "Print Yard",
+      "theme": "Print & Paper",
+      "start": "11:35",
+      "end": "12:15",
+      "price": 0
+    },
+    {
+      "id": "desk-synth",
+      "title": "Play a Desk Synth",
+      "venue": "Circuit Shed",
+      "theme": "Circuits & Sound",
+      "start": "12:30",
+      "end": "13:15",
+      "price": 26
+    },
+    {
+      "id": "paper-relief",
+      "title": "Print a Paper Relief",
+      "venue": "Print Yard",
+      "theme": "Print & Paper",
+      "start": "13:15",
+      "end": "14:00",
+      "price": 24
+    },
+    {
+      "id": "stool-jig",
+      "title": "Try a Cardboard Stool Jig",
+      "venue": "Build Grove",
+      "theme": "Form & Repair",
+      "start": "13:25",
+      "end": "14:10",
+      "price": 14
+    },
+    {
+      "id": "light-score",
+      "title": "Compose a Light Score",
+      "venue": "Circuit Shed",
+      "theme": "Circuits & Sound",
+      "start": "14:25",
+      "end": "15:10",
+      "price": 20
+    },
+    {
+      "id": "repair-clinic",
+      "title": "Bring a Fix: Open Clinic",
+      "venue": "Build Grove",
+      "theme": "Form & Repair",
+      "start": "15:25",
+      "end": "16:00",
+      "price": 0
+    }
+  ]
+}
