@@ -63,15 +63,19 @@ function client() {
     if (busy) return;
     busy = true; clearTimeout(timer); text('error', '');
     el('actions').querySelectorAll('button').forEach(b => { b.disabled = true; });
+    let navigating = false;
     try {
       await request(action, payload, key);
       if (!room) {
         localStorage.setItem(storage(state.id), token);
-        history.replaceState(null, "", url(state.id)); location.reload(); return;
+        history.replaceState(null, "", url(state.id));
+        location.reload(); navigating = true; return;
       }
     } catch (e) {
       text('error', !room && !e.status ? 'Room creation was not confirmed. Check your connection before creating another room.' : e.message);
-    } finally { busy = false; render(); schedule(); }
+    } finally {
+      if (!navigating) { busy = false; render(); schedule(); }
+    }
   }
   function render() {
     el('actions').replaceChildren(); text('progress', '');

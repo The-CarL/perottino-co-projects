@@ -40,8 +40,10 @@ test('four mobile browser contexts share one turn; member refresh, privacy, perm
   await host.goto(origin);
   await host.getByLabel('Pilot host key').fill(pilot);
   await host.getByRole('button', {name: 'Create room'}).click();
+  await host.waitForURL(/#room=[a-f0-9]{24}$/);
   const invite = await host.getByLabel('Room link').inputValue();
   assert.match(invite, /#room=[a-f0-9]{24}$/);
+  assert.equal(invite, host.url());
   await shot(host, '01-host-lobby');
   await Promise.all(guests.map(async p => {
     await p.goto(invite); await p.getByRole('button', {name: 'Join room'}).click();
