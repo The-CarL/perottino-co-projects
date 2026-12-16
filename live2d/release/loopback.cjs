@@ -3,6 +3,7 @@
 // Local transport fixture only: exercise the actual v2 entry point, not a
 // parallel Express/browser API. Do not publish this server or use real auth.
 const { createServer } = require('node:http');
+const { createServer: createHttpsServer } = require('node:https');
 
 function makeEvent(req, bytes) {
   const at = req.url.indexOf('?');
@@ -40,9 +41,9 @@ function makeEvent(req, bytes) {
   };
 }
 
-function listenLoopback(handler, port = 0) {
+function listenLoopback(handler, port = 0, tls) {
   if (typeof handler !== 'function') throw new TypeError('A Function URL handler is required');
-  const server = createServer(async (req, res) => {
+  const handleRequest = async (req, res) => {
     try {
       // Retain one byte above this fixture's ceiling. The dispatcher's lower
       // 2 KiB limit still sees realistic requests and returns its own 413.
@@ -64,7 +65,8 @@ function listenLoopback(handler, port = 0) {
       if (!res.headersSent) res.writeHead(500, { 'cache-control': 'private, no-store' });
       res.end();
     }
-  });
+  };
+  const server = tls ? createHttpsServer(tls, handleRequest) : createServer(handleRequest);
   server.requestTimeout = 10_000;
   return new Promise((resolve, reject) => {
     server.once('error', reject);

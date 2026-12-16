@@ -57,6 +57,16 @@ For local composition, `listenLoopback(handler, port = 0)` binds only to
 `127.0.0.1` and simulates the v2 event shape. Use only synthetic credentials
 and game state. Local transport tests do not prove managed CDN behavior.
 
+Run `node live2d/release/test/browser-transport.cjs` for a synthetic two-context
+fixture against the composed dispatcher on loopback HTTPS. It requires the
+workspace Chromium/Playwright and Python `cryptography`. It proves browser
+cookie isolation, mid-play admission, the original server rules' reciprocal
+`+2` effect, Origin/query handling, resuming the same guest after an offline
+interval, and duplicate-safe reconciliation of a committed bank. It uses a
+self-signed certificate and an in-memory store, and is not a visual/control
+comparison, DynamoDB proof, or test of either deployed ingress. See
+[revised-gates.md](revised-gates.md) for the required customer-path evidence.
+
 Prior to any guest release:
 
 - Build from the reviewed, exact integrated revision; confirm the preview is
