@@ -1,0 +1,52 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Dedicated DynamoDB world table for Lantern Relay guest play.",
+  "Metadata": {
+    "DeploymentContract": {
+      "StackTags": "Pass every PEROTTINO_PROJECT_AWS_TAGS pair and all approved provenance tags as stack Tags for propagation to the DynamoDB table. Do not override required keys. The template does not enforce their presence.",
+      "OwnershipCheck": "Deploy in the play Lambda's Region. Before enabling traffic, verify the exact table ARN and every required table tag with ListTagsOfResource against the deployment record. Use the table name output for LANTERN_WORLD_TABLE.",
+      "Retirement": "Keep the table for normal Lambda rollback. For retirement, remove consumer routes, invocations and table access first; verify the exact ARN, tags, deployment record and absence of other consumers. Detach the table with Retain before deliberately disabling deletion protection, deleting the table and confirming its removal."
+    }
+  },
+  "Parameters": {
+    "TableName": {
+      "Type": "String",
+      "Description": "Exact table name resolved from the reserved project prefix, lantern-world-, and the deployment environment. No default.",
+      "MaxLength": 255,
+      "AllowedPattern": "^[A-Za-z0-9_.-]+lantern-world-[A-Za-z0-9_.-]+$",
+      "ConstraintDescription": "Use the resolved project prefix followed by lantern-world- and an environment, with only letters, digits, underscores, periods and hyphens."
+    }
+  },
+  "Resources": {
+    "GuestWorldTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "TableName": { "Ref": "TableName" },
+        "AttributeDefinitions": [
+          { "AttributeName": "roomKey", "AttributeType": "S" }
+        ],
+        "KeySchema": [
+          { "AttributeName": "roomKey", "KeyType": "HASH" }
+        ],
+        "BillingMode": "PAY_PER_REQUEST",
+        "OnDemandThroughput": {
+          "MaxReadRequestUnits": 240,
+          "MaxWriteRequestUnits": 600
+        },
+        "DeletionProtectionEnabled": true
+      }
+    }
+  },
+  "Outputs": {
+    "WorldTableName": {
+      "Description": "Exact value for LANTERN_WORLD_TABLE.",
+      "Value": { "Ref": "GuestWorldTable" }
+    },
+    "WorldTableArn": {
+      "Description": "Exact table ARN for ownership checks and the separately managed, key-scoped execution-role policy.",
+      "Value": { "Fn::GetAtt": ["GuestWorldTable", "Arn"] }
+    }
+  }
+}

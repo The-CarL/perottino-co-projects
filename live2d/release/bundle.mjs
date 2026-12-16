@@ -1,0 +1,84 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+
+// Review the runtime graph and public file map explicitly. Don't pack test
+// fixtures, source maps, new files by glob, or the disabled account module.
+const graph = {
+  'guest-app': ['./guest-app.cjs', {
+    './dispatch.cjs': 'dispatch', '../world/api.cjs': 'api', '../world/dynamo.cjs': 'dynamo',
+  }],
+  dispatch: ['./dispatch.cjs', {}],
+  api: ['../world/api.cjs', {
+    './world.cjs': 'world', 'node:crypto': 'node:crypto', 'node:timers/promises': 'node:timers/promises',
+  }],
+  world: ['../world/world.cjs', {}],
+  dynamo: ['../world/dynamo.cjs', { '@aws-sdk/client-dynamodb': '@aws-sdk/client-dynamodb' }],
+};
+
+const publicAssets = [
+  ['/', 'text/html; charset=utf-8', 'index.html'],
+  ['/style.css', 'text/css; charset=utf-8', 'style.css'],
+  ['/game.js', 'text/javascript; charset=utf-8', 'game.js'],
+];
+
+export function bundleGuest({ build, assetDir }) {
+  if (!/^[a-f0-9]{40}$/.test(build ?? '')) throw new TypeError('Expected full Git SHA');
+  if (!assetDir) throw new TypeError('Expected the shared client asset directory');
+  const defs = Object.entries(graph).map(([key, [source, deps]]) => {
+    const body = readFileSync(new URL(source, import.meta.url), 'utf8');
+    return `${JSON.stringify(key)}: [${JSON.stringify(deps)}, function(module, exports, require) {\n${body}\n}]`;
+  });
+  const assets = publicAssets.map(([path, mime, filename]) =>
+    [path, [mime, readFileSync(resolve(assetDir, filename), 'utf8')]]);
+  const compressed = gzipSync(JSON.stringify(assets)).toString('base64');
+  return `'use strict';
+const definitions = {${defs.join(',\n')}};
+const bundled = new Map();
+function load(id) {
+  if (bundled.has(id)) return bundled.get(id).exports;
+  if (!Object.hasOwn(definitions, id)) return require(id);
+  const [deps, init] = definitions[id];
+  const mod = { exports: {} };
+  bundled.set(id, mod);
+  try {
+    init(mod, mod.exports, specifier => {
+      if (!Object.hasOwn(deps, specifier)) throw new Error('Unknown bundle dependency');
+      return load(deps[specifier]);
+    });
+  } catch (error) {
+    bundled.delete(id);
+    throw error;
+  }
+  return mod.exports;
+}
+const build = ${JSON.stringify(build)};
+const assets = new Map(JSON.parse(require('node:zlib').gunzipSync(
+  Buffer.from(${JSON.stringify(compressed)}, 'base64'),
+).toString('utf8')));
+exports.handler = load('guest-app').createDeployedGuestApplication({
+  assets: async event => {
+    const path = event.rawPath;
+    if (path === '/healthz') return {
+      statusCode: 200,
+      headers: { 'content-type': 'application/json; charset=utf-8', 'x-game-build': build },
+      body: JSON.stringify({ status: 'ok', mode: 'shared-guest', build }),
+    };
+    if (!assets.has(path)) return {
+      statusCode: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+      body: 'Not found\\n',
+    };
+    const [type, body] = assets.get(path);
+    return { statusCode: 200, headers: { 'content-type': type, 'x-game-build': build }, body };
+  },
+});
+`;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [build, assetDir, output] = process.argv.slice(2);
+  if (!output) throw new Error('Usage: node bundle.mjs <full-sha> <shared-client-asset-dir> <output.cjs>');
+  writeFileSync(output, bundleGuest({ build, assetDir }), { flag: 'wx' });
+}

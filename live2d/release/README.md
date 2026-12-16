@@ -1,11 +1,12 @@
 # Lantern Relay release integration
 
 This directory contains a Lambda Function URL v2 dispatcher, the shared-world
-composition, and a loopback transport fixture. It is not a standalone build or a deployed release. The
-existing `../preview` remains the separate, solo preview.
+composition, a loopback transport fixture, and guest-only packaging and
+infrastructure definitions. The existing `../preview` remains the separate,
+solo preview. A bundle built with fixture assets is not a release candidate.
 
 ```sh
-node --test live2d/release/test/*.test.cjs live2d/world/test/*.test.cjs live2d/preview/test/*.test.mjs
+node --test live2d/release/test/*.test.cjs live2d/release/test/*.test.mjs live2d/world/test/*.test.cjs live2d/preview/test/*.test.mjs
 ```
 
 Wire an exact-match asset handler and the authoritative world handler into
@@ -22,6 +23,35 @@ schema, opaque cookie validation, guest state, idempotency, capacity and score.
 Issue cookies only via the top-level response `cookies` array. The `assets`
 handler must use an exact file map rather than path-derived file reads. Account
 and authorization handlers are deliberately not exposed in this dispatcher.
+
+## Packaging and rollout
+
+Prepare the integrated shared-client `index.html`, `style.css`, and `game.js`
+from the same verified Git revision as the backend. Run
+`node live2d/release/bundle.mjs <full-sha> <shared-client-asset-dir> <new-output.cjs>`
+to reproduce the inline entry point. It includes only the three reviewed public
+files, the explicit guest/server module graph, and no account code. It uses the
+Lambda runtime's DynamoDB SDK. `/healthz` identifies the code build only;
+successful joins and state operations establish actual storage readiness.
+
+`guest-table.json` defines the separate protected on-demand world table. Supply
+the exact project-scoped table name and all ownership and provenance tags at
+stack creation, then verify that the resulting table has them. The template
+does not grant runtime access. Verify the exact DynamoDB role and partition-key
+policy from [the storage spec](../world/storage.md) before enabling traffic.
+
+`guestOriginTemplate` in `guest-origin.mjs` preserves the preview stack's URL
+target and invoke permissions. It needs the scoped table, verified execution
+role, canonical HTTPS origin, complete resource tags, exact build, and matching
+shared-client files. Review the actual stack change set (or equivalent template
+and resource diff if IAM restricts the provider's change-set operation);
+do not replace the mapped function, URL, DNS record, or distribution. Retrieving
+and verifying the previous preview stack template, configuration and exact build
+is required before changing the origin. To roll back, reapply that preview
+template and its original execution-role settings, keep the separate world table,
+and verify the old SHA and disabled account/play routes at both origins.
+
+## Local composition and acceptance
 
 For local composition, `listenLoopback(handler, port = 0)` binds only to
 `127.0.0.1` and simulates the v2 event shape. Use only synthetic credentials
