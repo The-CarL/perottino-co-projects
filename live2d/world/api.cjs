@@ -2,7 +2,7 @@
 
 const { createHash, randomBytes, randomInt } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
-const { LIMITS, emptyRoom, sessionAlive, prune, touch, makePlayer, move, snapshot } = require('./world.cjs');
+const legacyWorld = { ...require('./world.cjs'), schema: 1 };
 
 const COOKIE = '__Host-lantern-guest';
 const BODY_BYTES = 256;
@@ -44,10 +44,12 @@ function parseBody(event, headers, optional) {
   }
 }
 
-function validInput(data) {
-  return data !== INVALID && Object.keys(data).length === 3 &&
-    Number.isSafeInteger(data.seq) && data.seq > 0 &&
-    Number.isFinite(data.dx) && Math.abs(data.dx) <= 1 && Number.isFinite(data.dy) && Math.abs(data.dy) <= 1;
+function validInput(data, canReset) {
+  if (data === INVALID || !Number.isSafeInteger(data.seq) || data.seq <= 0) return false;
+  const size = Object.keys(data).length;
+  if (canReset && size === 2 && data.action === 'play_again') return true;
+  return size === 3 && Number.isFinite(data.dx) && Math.abs(data.dx) <= 1 &&
+    Number.isFinite(data.dy) && Math.abs(data.dy) <= 1;
 }
 
 function validQuery(raw, isState) {
@@ -76,13 +78,18 @@ function guestCookie(event, headers) {
 }
 
 const digest = (token) => createHash('sha256').update(token, 'ascii').digest('base64url');
-const generatedCookie = (token) => `${COOKIE}=${token}; Path=/; Max-Age=${LIMITS.lifetimeMs / 1_000}; Secure; HttpOnly; SameSite=Strict`;
-const sendSnapshot = (room, player, now, cookie) => response(200, snapshot(room, player, now), { cookie });
-
-function createPlayHandler({ store, origin, clock = Date.now, sleep = delay } = {}) {
+function createPlayHandler({ store, origin, clock = Date.now, sleep = delay, world = legacyWorld } = {}) {
   const parsed = new URL(origin);
   if (parsed.protocol !== 'https:' || parsed.origin !== origin) throw new TypeError('Expected exact canonical HTTPS origin');
   if (typeof store?.read !== 'function' || typeof store?.compareAndSet !== 'function') throw new TypeError('Expected room store');
+  const { LIMITS, schema, emptyRoom, sessionAlive, prune, touch, makePlayer, move, snapshot, reset } = world;
+  const generatedCookie = (token) =>
+    `${COOKIE}=${token}; Path=/; Max-Age=${LIMITS.lifetimeMs / 1_000}; Secure; HttpOnly; SameSite=Strict`;
+  const sendSnapshot = (room, player, now, cookie, inputResult) => {
+    const body = snapshot(room, player, now);
+    if (reset && inputResult) body.inputResult = inputResult;
+    return response(200, body, { cookie });
+  };
 
   // Lambda Function URL / API Gateway HTTP payload v2. No host/forwarded-host trust.
   return async function play(event) {
@@ -102,7 +109,7 @@ function createPlayHandler({ store, origin, clock = Date.now, sleep = delay } = 
     const state = path === '/api/play/state';
     if (!validQuery(event.rawQueryString, state)) return error(400, 'invalid_query');
     const data = state ? null : parseBody(event, headers, join);
-    if ((join && (data === INVALID || Object.keys(data).length !== 0)) || (!join && !state && !validInput(data))) {
+    if ((join && (data === INVALID || Object.keys(data).length !== 0)) || (!join && !state && !validInput(data, !!reset))) {
       return error(400, 'invalid_body');
     }
     const token = guestCookie(event, headers);
@@ -115,7 +122,7 @@ function createPlayHandler({ store, origin, clock = Date.now, sleep = delay } = 
     try {
       for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
         const prior = await store.read();
-        if (prior && prior.schema !== 1) throw new Error('Unsupported room schema');
+        if (prior && prior.schema !== schema) throw new Error('Unsupported room schema');
         const room = prior ?? emptyRoom();
         const now = Math.max(clock(), room.updatedAt);
         let player = tokenHash === null ? null : room.players.find((p) => p.tokenHash === tokenHash && sessionAlive(p, now));
@@ -142,16 +149,22 @@ function createPlayHandler({ store, origin, clock = Date.now, sleep = delay } = 
           if (data.seq !== player.lastSeq + 1) return error(409, 'sequence_gap', { lastSeq: player.lastSeq });
           const retryInMs = LIMITS.minInputMs - (now - player.inputAt);
           if (retryInMs > 0) return error(429, 'input_rate_limited', { retryInMs });
-          move(room, player, data, now);
+          if (data.action === 'play_again') {
+            if (!reset(room, player, data, now)) return error(409, 'chart_incomplete');
+          } else {
+            move(room, player, data, now);
+          }
           change = true;
         }
-        if (change === READ_ONLY) return sendSnapshot(room, player, now, cookie);
+        if (change === READ_ONLY) return sendSnapshot(room, player, now, cookie, !join && !state ? 'replay' : null);
 
         const previousRevision = prior?.revision ?? null;
         prune(room, now);
         room.revision += 1;
         room.updatedAt = now;
-        if (await store.compareAndSet(previousRevision, room)) return sendSnapshot(room, player, now, cookie);
+        if (await store.compareAndSet(previousRevision, room)) {
+          return sendSnapshot(room, player, now, cookie, !join && !state ? 'committed' : null);
+        }
         if (attempt + 1 < ATTEMPTS) await sleep(randomInt(8, 25) * (attempt + 1));
       }
       return error(503, 'room_busy', null, { retryAfter: 1 });

@@ -36,11 +36,12 @@ test('Git-pinned ZIP embeds the exact commit, not staged or dirty release inputs
     '-c', 'commit.gpgSign=false', ...args,
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-q', '--object-format=sha1');
-  for (const dir of ['live2d/release', 'live2d/world', 'live2d/client/public']) {
+  for (const dir of ['live2d/release', 'live2d/world', 'live2d/stormglass', 'live2d/client/public']) {
     mkdirSync(join(repoDir, dir), { recursive: true });
   }
   for (const location of [
     'release/guest-app.cjs', 'release/dispatch.cjs', 'world/api.cjs', 'world/dynamo.cjs', 'world/world.cjs',
+    'stormglass/api.cjs', 'stormglass/world.cjs',
   ]) writeFileSync(join(repoDir, 'live2d', location), `/* ${location} */\n`);
   for (const file of ['index.html', 'style.css', 'client.mjs', 'input.mjs', 'scene.mjs', 'transport.mjs']) {
     writeFileSync(join(repoDir, 'live2d/client/public', file), file);
@@ -49,10 +50,13 @@ test('Git-pinned ZIP embeds the exact commit, not staged or dirty release inputs
   git('commit', '-qm', 'Reviewed fixture');
   const build = git('rev-parse', 'HEAD');
   const archive = zipGuestFromGit({ repoDir, build });
-  assert.deepEqual(archive, zipGuest({
-    build, readPinnedFile: path => git('show', `${build}:${path}`) +
-      (path.endsWith('.cjs') ? '\n' : ''),
-  }));
+  const stormglass = zipGuestFromGit({ repoDir, build, game: 'stormglass' });
+  const readPinnedFile = path => git('show', `${build}:${path}`) + (path.endsWith('.cjs') ? '\n' : '');
+  assert.deepEqual(archive, zipGuest({ build, readPinnedFile }));
+  assert.deepEqual(stormglass, zipGuest({ build, readPinnedFile, game: 'stormglass' }));
+  assert.notDeepEqual(stormglass, archive);
+  writeFileSync(join(repoDir, 'live2d/stormglass/world.cjs'), 'UNREVIEWED-STORMGLASS');
+  assert.deepEqual(zipGuestFromGit({ repoDir, build, game: 'stormglass' }), stormglass);
   writeFileSync(join(repoDir, 'live2d/world/world.cjs'), 'UNREVIEWED-WORLD');
   git('add', 'live2d/world/world.cjs');
   writeFileSync(join(repoDir, 'live2d/client/public/index.html'), 'UNREVIEWED-CLIENT');

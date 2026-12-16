@@ -100,3 +100,58 @@ test('single-file guest artifact serves the exact build and wires the real world
   assert.match(joinResponse.cookies[0], /Secure; HttpOnly; SameSite=/);
   assert.deepEqual(calls, ['GetItemCommand', 'PutItemCommand']);
 });
+
+test('Stormglass guest artifact selects its own room key and only serves the guest API', async t => {
+  const assetDir = mkdtempSync(join(tmpdir(), 'stormglass-bundle-'));
+  t.after(() => rmSync(assetDir, { recursive: true, force: true }));
+  for (const name of publicFiles) writeFileSync(join(assetDir, name), `fixture:${name}`);
+  assert.throws(() => bundleGuest({ build, assetDir, game: 'invalid' }), /Expected lantern-relay or stormglass/);
+  const artifact = bundleGuest({ build, assetDir, game: 'stormglass' });
+  const exports = {};
+  const nodeRequire = createRequire(import.meta.url);
+  const tableName = 'owned-world-test';
+  let item;
+  const calls = [];
+  class GetItemCommand { constructor(input) { this.input = input; } }
+  class PutItemCommand { constructor(input) { this.input = input; } }
+  class DynamoDBClient {
+    async send(command) {
+      const input = command.input;
+      assert.equal(input.TableName, tableName);
+      calls.push(command.constructor.name);
+      if (command instanceof GetItemCommand) {
+        assert.equal(input.ConsistentRead, true);
+        assert.equal(input.Key.roomKey.S, 'stormglass-v1');
+        return item ? { Item: item } : {};
+      }
+      assert.equal(input.Item.roomKey.S, 'stormglass-v1');
+      assert.equal(input.ConditionExpression, item ? '#revision = :expected' : 'attribute_not_exists(#key)');
+      if (item) assert.equal(input.ExpressionAttributeValues[':expected'].N, item.revision.N);
+      item = input.Item;
+      assert.equal(JSON.parse(item.roomJson.S).schema, 2);
+      return {};
+    }
+  }
+  runInNewContext(artifact, {
+    exports, require: id => id === '@aws-sdk/client-dynamodb'
+      ? { DynamoDBClient, GetItemCommand, PutItemCommand } : nodeRequire(id),
+    Buffer, URL, URLSearchParams, AbortController, setTimeout, clearTimeout,
+    process: { env: { LANTERN_PLAY_ORIGIN: origin, LANTERN_WORLD_TABLE: tableName } },
+  });
+  const { handler } = exports;
+  assert.deepEqual(JSON.parse((await handler(event('/healthz'))).body), {
+    status: 'ok', mode: 'shared-guest', build, world: 'stormglass',
+  });
+  for (const path of ['/account', '/auth/callback', '/game.js']) {
+    assert.equal((await handler(event(path))).statusCode, 404);
+  }
+  assert.deepEqual(calls, []);
+  const joined = await handler(event('/api/play/join', 'POST', { headers: { origin } }));
+  assert.equal(joined.statusCode, 200);
+  const state = await handler(event('/api/play/state', 'GET', { cookies: [joined.cookies[0].split(';')[0]] }));
+  assert.equal(state.statusCode, 200);
+  const snapshot = JSON.parse(state.body);
+  assert.deepEqual(snapshot.self.personalSpark, { x: 300, y: 239, radius: 31 });
+  assert.equal(snapshot.self.id, JSON.parse(joined.body).self.id);
+  assert.deepEqual(calls, ['GetItemCommand', 'PutItemCommand', 'GetItemCommand', 'PutItemCommand']);
+});

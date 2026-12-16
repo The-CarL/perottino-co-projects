@@ -17,21 +17,28 @@ const graph = {
   dynamo: ['live2d/world/dynamo.cjs', { '@aws-sdk/client-dynamodb': '@aws-sdk/client-dynamodb' }],
 };
 const repoBase = new URL('../../', import.meta.url);
+const stormglassGraph = {
+  'guest-app': [graph['guest-app'][0], { ...graph['guest-app'][1], '../stormglass/api.cjs': 'stormglass-api' }],
+  'stormglass-api': ['live2d/stormglass/api.cjs', { '../world/api.cjs': 'api', './world.cjs': 'stormglass-world' }],
+  'stormglass-world': ['live2d/stormglass/world.cjs', {}],
+};
 
-const publicAssets = [
+export const publicAssets = [
   ['/', 'text/html; charset=utf-8', 'index.html'],
   ['/style.css', 'text/css; charset=utf-8', 'style.css'],
   ...['client', 'input', 'scene', 'transport'].map(name =>
     [`/${name}.mjs`, 'text/javascript; charset=utf-8', `${name}.mjs`]),
 ];
 
-export function bundleGuest({ build, assetDir, readPinnedFile }) {
+export function bundleGuest({ build, assetDir, readPinnedFile, game = 'lantern-relay' }) {
   if (!/^[a-f0-9]{40}$/.test(build ?? '')) throw new TypeError('Expected full Git SHA');
   if (readPinnedFile !== undefined && (typeof readPinnedFile !== 'function' || assetDir !== undefined)) {
     throw new TypeError('Expected exactly one source: pinned file reader or client asset directory');
   }
   if (!readPinnedFile && !assetDir) throw new TypeError('Expected the shared client asset directory');
-  const defs = Object.entries(graph).map(([key, [source, deps]]) => {
+  if (!['lantern-relay', 'stormglass'].includes(game)) throw new TypeError('Expected lantern-relay or stormglass game');
+  const modules = game === 'stormglass' ? { ...graph, ...stormglassGraph } : graph;
+  const defs = Object.entries(modules).map(([key, [source, deps]]) => {
     const body = readPinnedFile
       ? readPinnedFile(source)
       : readFileSync(new URL(source, repoBase), 'utf8');
@@ -63,16 +70,19 @@ function load(id) {
   return mod.exports;
 }
 const build = ${JSON.stringify(build)};
+const game = ${JSON.stringify(game)};
 const assets = new Map(JSON.parse(require('node:zlib').gunzipSync(
   Buffer.from(${JSON.stringify(compressed)}, 'base64'),
 ).toString('utf8')));
 exports.handler = load('guest-app').createDeployedGuestApplication({
+  game,
   assets: async event => {
     const path = event.rawPath;
     if (path === '/healthz') return {
       statusCode: 200,
       headers: { 'content-type': 'application/json; charset=utf-8', 'x-game-build': build },
-      body: JSON.stringify({ status: 'ok', mode: 'shared-guest', build }),
+      body: JSON.stringify({ status: 'ok', mode: 'shared-guest', build,
+        ...(game === 'stormglass' ? { world: game } : {}) }),
     };
     if (!assets.has(path)) return {
       statusCode: 404,
@@ -87,7 +97,7 @@ exports.handler = load('guest-app').createDeployedGuestApplication({
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [build, assetDir, output] = process.argv.slice(2);
-  if (!output) throw new Error('Usage: node bundle.mjs <full-sha> <shared-client-asset-dir> <output.cjs>');
-  writeFileSync(output, bundleGuest({ build, assetDir }), { flag: 'wx' });
+  const [build, assetDir, output, game, ...extra] = process.argv.slice(2);
+  if (!output || extra.length) throw new Error('Usage: node bundle.mjs <full-sha> <shared-client-asset-dir> <output.cjs> [stormglass]');
+  writeFileSync(output, bundleGuest({ build, assetDir, game }), { flag: 'wx' });
 }

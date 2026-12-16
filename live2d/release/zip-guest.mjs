@@ -27,7 +27,7 @@ export function zipGuest(config) {
 
 // Release entry point: the embedded SHA identifies the actual source and asset
 // blobs baked into the ZIP, not a label supplied separately from those files.
-export function zipGuestFromGit({ build, repoDir }) {
+export function zipGuestFromGit({ build, repoDir, game }) {
   if (!/^[a-f0-9]{40}$/.test(build ?? '')) throw new TypeError('Expected full Git SHA');
   if (!repoDir) throw new TypeError('Expected the Git repository directory');
   const git = (...args) => execFileSync('git', [
@@ -35,7 +35,7 @@ export function zipGuestFromGit({ build, repoDir }) {
   ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024 });
   if (git('cat-file', '-t', build).trim() !== 'commit') throw new TypeError('Expected a Git commit');
   return zipGuest({
-    build,
+    build, game,
     readPinnedFile(path) {
       const row = git('ls-tree', '-z', build, '--', path);
       const [, oid, filename] = /^100(?:644|755) blob ([a-f0-9]{40})\t([^\0]+)\0$/.exec(row) ?? [];
@@ -46,18 +46,19 @@ export function zipGuestFromGit({ build, repoDir }) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [modeOrBuild, pathOrBuild, output] = process.argv.slice(2);
-  if (process.argv.length !== 5 || !output) {
-    throw new Error('Usage (from repo root): node zip-guest.mjs --from-git <full-sha> <new-output.zip>');
+  const [modeOrBuild, pathOrBuild, output, game, ...extra] = process.argv.slice(2);
+  if (!output || extra.length) {
+    throw new Error('Usage (from repo root): node zip-guest.mjs --from-git <full-sha> <new-output.zip> [stormglass]');
   }
   const pinned = modeOrBuild === '--from-git';
   const build = pinned ? pathOrBuild : modeOrBuild;
   const archive = pinned
-    ? zipGuestFromGit({ build, repoDir: process.cwd() })
-    : zipGuest({ build, assetDir: pathOrBuild });
+    ? zipGuestFromGit({ build, repoDir: process.cwd(), game })
+    : zipGuest({ build, assetDir: pathOrBuild, game });
   writeFileSync(output, archive, { flag: 'wx', mode: 0o600 });
   console.log(JSON.stringify({
     build, source: pinned ? 'git-objects' : 'local-fixture', entry: 'index.js', bytes: archive.length,
+    ...(game === 'stormglass' ? { world: game } : {}),
     sha256: createHash('sha256').update(archive).digest('hex'),
   }));
 }
