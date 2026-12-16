@@ -1,6 +1,8 @@
 // Lambda Function URL payload v2 boundary for the exact account routes.
 // The release owner supplies a verifier backed by trusted ingress evidence.
 // Host, Origin and caller-controlled forwarded headers do not provide that evidence.
+import { normalizeLambdaV2CookieHeader } from './cookie-envelope.mjs';
+
 const accountPaths = new Set([
   '/account', '/api/account/me', '/auth/login', '/auth/signup',
   '/auth/recover', '/auth/callback', '/auth/logout',
@@ -10,7 +12,6 @@ const validPath = /^\/[a-zA-Z0-9/_.-]*$/;
 const dotSegment = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const base64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const maxBodyBytes = 1024;
-const maxCookieLength = 8192;
 const maxQueryLength = 8192;
 const privateCache = 'private, no-store';
 
@@ -25,13 +26,9 @@ function errorResponse(statusCode, error, method) {
   };
 }
 
-function cookieParts(value) {
-  return value.split(';').map(part => part.trim().replace(/\s*=\s*/, '=')).filter(Boolean);
-}
-
 function requestHeaders(event) {
   // Deliberately do not forward Host, forwarded headers, or ingress credentials.
-  const allowed = new Set(['origin', 'cookie', 'content-type', 'content-length']);
+  const allowed = new Set(['origin', 'content-type', 'content-length']);
   const headers = new Headers();
   for (const [name, value] of Object.entries(event.headers ?? {})) {
     const key = name.toLowerCase();
@@ -39,28 +36,8 @@ function requestHeaders(event) {
     if (headers.has(key) || typeof value !== 'string') throw new Error('bad_headers');
     headers.set(key, value);
   }
-  const fromHeader = headers.get('cookie') ?? '';
-  const cookieArray = event.cookies ?? [];
-  if (!Array.isArray(cookieArray) || !cookieArray.every(value => typeof value === 'string') ||
-      fromHeader.length > maxCookieLength) throw new Error('bad_cookies');
-  const fromArray = cookieArray.join('; ');
-  if (fromArray.length > maxCookieLength) throw new Error('bad_cookies');
-  // An event can carry the same cookies in both representations. Only collapse
-  // cross-representation copies: duplicates within a source and differing
-  // values of the same name must still reach the account's ambiguity check.
-  const combined = cookieParts(fromHeader);
-  const copies = new Map();
-  for (const part of combined) copies.set(part, (copies.get(part) ?? 0) + 1);
-  for (const part of cookieParts(fromArray)) {
-    const count = copies.get(part) ?? 0;
-    if (count) copies.set(part, count - 1);
-    else combined.push(part);
-  }
-  if (combined.length) {
-    const cookie = combined.join('; ');
-    if (cookie.length > maxCookieLength) throw new Error('bad_cookies');
-    headers.set('cookie', cookie);
-  }
+  const cookie = normalizeLambdaV2CookieHeader(event);
+  if (cookie) headers.set('cookie', cookie);
   return headers;
 }
 

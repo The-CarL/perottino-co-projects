@@ -85,7 +85,7 @@ test('blocks anonymous, wrong-origin, cross-origin edits and duplicate-cookie re
   const alice = await signIn(svc, 'fixture-a');
   assert.equal((await mine(svc)).status, 401);
   assert.equal((await mine(svc, alice, { base: direct })).status, 404);
-  assert.equal((await mine(svc, `${alice}; ${alice}`)).status, 401);
+  assert.equal((await mine(svc, `${alice}; ${alice}`)).status, 400);
   assert.equal((await mine(svc, `${sessionCookie}=invalid`)).status, 401);
   assert.equal(await svc.resolveVerifiedPrincipal(request('/api/play/input', { base: direct, headers: { cookie: alice } })), null);
   assert.equal((await svc.handle(edit({ displayName: 'Guest', appearance: 'mint' }, alice, { origin: 'https://cross-origin.invalid' }))).status, 403);

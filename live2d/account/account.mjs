@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { authorizationCodePattern, oauthSecretPattern, ProviderError, subjectPattern } from './provider.mjs';
 import { renderAccountPage } from './presentation.mjs';
+import { InvalidCookieEnvelope, splitCookieHeader } from './cookie-envelope.mjs';
 
 export const sessionCookie = '__Host-lantern-account';
 export const flowCookie = '__Host-lantern-oauth';
@@ -21,14 +22,14 @@ const hashKey = (...parts) => createHash('sha256').update(JSON.stringify(parts))
 const isSecret = value => typeof value === 'string' && oauthSecretPattern.test(value);
 
 function cookieValue(request, name) {
-  const header = request.headers.get('cookie');
-  if (!header || header.length > 8192) return null;
   let match;
-  for (const entry of header.split(';')) {
+  for (const entry of splitCookieHeader(request.headers.get('cookie') ?? '')) {
     const eq = entry.indexOf('=');
-    if (eq < 0 || entry.slice(0, eq).trim() !== name) continue;
-    if (match !== undefined) return null;
-    match = entry.slice(eq + 1).trim();
+    if ((eq < 0 ? entry : entry.slice(0, eq)) !== name) continue;
+    // Ambiguity is not absence: callers must not commit a guest-only bank
+    // when they cannot tell which account session was presented.
+    if (eq < 0 || match !== undefined) throw new InvalidCookieEnvelope('ambiguous_account_cookie');
+    match = entry.slice(eq + 1);
   }
   return isSecret(match) ? match : null;
 }
@@ -166,6 +167,7 @@ export function createAccountService({ config, provider, store, clock = Date.now
   async function finish(request, url) {
     const state = url.searchParams.get('state');
     const flowSecret = cookieValue(request, flowCookie);
+    const previous = cookieValue(request, sessionCookie);
     if (!isSecret(state) || url.searchParams.getAll('state').length !== 1 || !flowSecret) {
       return redirect('/account?status=incomplete');
     }
@@ -184,7 +186,6 @@ export function createAccountService({ config, provider, store, clock = Date.now
       const expiresAt = Math.min(verified.expiresAt, now + maxSessionLifetime);
       const maxAge = Math.floor((expiresAt - now) / 1000);
       if (!Number.isSafeInteger(expiresAt) || maxAge <= 0) return redirect('/account?status=incomplete', flowClear);
-      const previous = cookieValue(request, sessionCookie);
       if (previous) await store.deleteSession(hashKey(previous));
       const next = makeSecret();
       await store.putSession(hashKey(next), { issuer: verified.issuer, subject: verified.subject, expiresAt });
@@ -231,8 +232,13 @@ export function createAccountService({ config, provider, store, clock = Date.now
         'Choose a nickname using 1–20 letters, digits, spaces, apostrophes, hyphens or underscores, and select an appearance.', 400);
       const updated = profileShape(await store.updateProfile(key, edit));
       return api ? json(200, updated) : page('verified', updated, 'Your profile is saved.');
-    } catch {
+    } catch (error) {
       // Do not serialize provider, SDK or request errors; they can embed codes, claims and keys.
+      if (error instanceof InvalidCookieEnvelope) {
+        if (path === '/auth/callback') return redirect('/account?status=incomplete');
+        return api ? json(400, { error: 'invalid_request' }) :
+          page('unavailable', null, 'Couldn’t continue with this browser session. Please try again.', 400);
+      }
       if (path === '/auth/callback') return redirect('/account?status=unavailable');
       if (path === '/auth/logout') return page('unavailable', null, 'Couldn’t sign out. Please try again.', 503);
       return api ? json(503, { error: 'account_unavailable' }) : page('unavailable', null, null, 503);

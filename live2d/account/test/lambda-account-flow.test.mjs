@@ -57,7 +57,10 @@ test('v2 callback is verified-ingress only and returns separate account cookies 
   assert.deepEqual(calls, ['fixture-a']);
   assert.equal((await send('/api/account/me', { cookies: [session], direct: true })).statusCode, 404);
   assert.equal((await send('/api/account/me')).statusCode, 401);
-  assert.equal((await send('/api/account/me', { cookies: [session, session] })).statusCode, 401);
+  assert.equal((await send('/api/account/me', { headers: { cookie: session }, cookies: [guest] })).statusCode, 200);
+  const duplicate = await send('/api/account/me', { cookies: [session, session] });
+  assert.equal(duplicate.statusCode, 400);
+  assert.deepEqual(JSON.parse(duplicate.body), { error: 'invalid_request' });
   const cosmetics = { displayName: 'Robin Étincelle', appearance: 'violet' };
   const edit = await send('/api/account/me', {
     method: 'PATCH', cookies: [session], body: JSON.stringify(cosmetics),
@@ -67,6 +70,15 @@ test('v2 callback is verified-ingress only and returns separate account cookies 
   assert.deepEqual(JSON.parse(edit.body), { ...cosmetics, lifetimeLightBanked: 0 });
 
   const canceled = await begin();
+  const ambiguous = await send('/auth/callback', {
+    rawQueryString: `code=fixture-b&state=${canceled.state}`,
+    headers: { cookie: `${guest}; ${session}` },
+    cookies: [canceled.pending, session, session],
+  });
+  assert.equal(ambiguous.headers.location, '/account?status=incomplete');
+  assert.equal(ambiguous.cookies, undefined);
+  assert.deepEqual(calls, ['fixture-a']);
+  assert.equal(store.flows.size, 1); // The legitimate callback can still complete.
   const cancellation = await send('/auth/callback', {
     rawQueryString: `error=access_denied&state=${canceled.state}`, cookies: [guest, session, canceled.pending],
   });
