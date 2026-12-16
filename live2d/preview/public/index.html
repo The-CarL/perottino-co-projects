@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101020">
+  <title>Lantern Relay — Early preview</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./game.js" defer></script>
+</head>
+<body>
+  <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="lantern-emblem" viewBox="0 0 24 24">
+      <path d="M9 5V4a3 3 0 0 1 6 0v1M7.5 5.5h9l2 4v8l-2 2h-9l-2-2v-8l2-4ZM6 9.5h12M6 16.5h12M9 22h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="m12 10 1 1.9 2 .9-2 .7-1 1.9-.9-1.9-2.1-.7 2.1-.9Z" fill="currentColor"/>
+    </symbol>
+    <symbol id="icon-spark" viewBox="0 0 24 24">
+      <path d="M12 2.5c1 5.7 3.8 8.5 9.5 9.5-5.7 1-8.5 3.8-9.5 9.5C11 15.8 8.2 13 2.5 12c5.7-1 8.5-3.8 9.5-9.5Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24">
+      <path d="M5 12h14m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-pointer" viewBox="0 0 24 24">
+      <path d="M5 4l13 8-6 .9L9 19 5 4Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24">
+      <path d="M5 9a7.5 7.5 0 1 1-.1 6M5 4v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
+
+  <header class="site-header">
+    <div class="shell masthead">
+      <div class="wordmark"><span class="brand-icon"><svg aria-hidden="true"><use href="#lantern-emblem"/></svg></span> Lantern Relay</div>
+      <div class="preview"><span class="preview-dot" aria-hidden="true"></span> Early preview</div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="eyebrow"><span aria-hidden="true"></span> The firefly glade</p>
+      <h1 id="title">Lantern <em>Relay</em></h1>
+      <p class="lede">Carry a spark home. Chase the glow for double light.</p>
+    </section>
+
+    <div class="layout">
+      <section class="board" aria-labelledby="board-title">
+        <header class="board-header">
+          <h2 id="board-title"><svg aria-hidden="true"><use href="#icon-spark"/></svg> The glade</h2>
+          <span class="mode"><span aria-hidden="true"></span> Single player</span>
+        </header>
+
+        <div id="playfield" tabindex="0" role="group" aria-label="Glade playfield" aria-describedby="move-help play-help">
+          <svg class="scene" viewBox="0 0 800 460" preserveAspectRatio="none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="#17152f"/><stop offset=".68" stop-color="#3a2e59"/><stop offset="1" stop-color="#28243e"/>
+              </linearGradient>
+              <radialGradient id="sky-glow" cx="50%" cy="48%" r="52%">
+                <stop stop-color="#a76391" stop-opacity=".36"/><stop offset="1" stop-color="#8c6baa" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="meadow" x2="0" y2="1">
+                <stop stop-color="#38334e"/><stop offset="1" stop-color="#1a1d34"/>
+              </linearGradient>
+              <radialGradient id="home-glow">
+                <stop stop-color="#fbb969" stop-opacity=".52"/><stop offset=".52" stop-color="#d99864" stop-opacity=".23"/><stop offset="1" stop-color="#facc88" stop-opacity="0"/>
+              </radialGradient>
+              <radialGradient id="patch-glow">
+                <stop stop-color="#c5acec" stop-opacity=".33"/><stop offset="1" stop-color="#a594df" stop-opacity="0"/>
+              </radialGradient>
+              <radialGradient id="boost-glow">
+                <stop stop-color="#ffe092" stop-opacity=".55"/><stop offset="1" stop-color="#ffc969" stop-opacity="0"/>
+              </radialGradient>
+              <linearGradient id="glass" x2="0" y2="1">
+                <stop stop-color="#fff4bf"/><stop offset="1" stop-color="#e98551"/>
+              </linearGradient>
+              <linearGradient id="spirit" x2="0" y2="1">
+                <stop stop-color="#d8fff0"/><stop offset="1" stop-color="#83e0c4"/>
+              </linearGradient>
+              <pattern id="dots" width="49" height="41" patternUnits="userSpaceOnUse">
+                <circle cx="4" cy="7" r="1" fill="#e3bde6" opacity=".21"/>
+                <circle cx="29" cy="25" r=".8" fill="#aa9be8" opacity=".27"/>
+                <circle cx="15" cy="37" r=".65" fill="#ddd0fc" opacity=".2"/>
+              </pattern>
+              <path id="fir" d="M0 2-10 27l6-1-14 19 10-2-15 19 12-2-17 17 24-4v15h8V73l24 4-17-17 12 2-15-19 10 2L4 26l6 1Z"/>
+              <path id="sprig" d="M0 0q-4-17-13-22 7 10 8 21-6-9-16-9 9 5 12 10m10 0q4-20 14-29-4 12-5 16 6-8 13-8-7 6-10 17 7-5 14-4-8 4-10 8Z"/>
+              <path id="star" d="M0-13Q2-2 13 0 2 2 0 13-2 2-13 0-2-2 0-13Z"/>
+              <g id="spark-art">
+                <circle r="33" fill="url(#home-glow)"/>
+                <circle r="15.5" fill="#ffda96" fill-opacity=".12" stroke="#ffdc9e" stroke-opacity=".35"/>
+                <use href="#star" fill="#ffcb76" transform="scale(1.14)"/>
+                <use href="#star" fill="#fff3c1" transform="scale(.79)"/>
+                <circle cx="15" cy="-13" r="1.8" fill="#ffeabd"/><circle cx="-14" cy="10" r="1.3" fill="#ffcf85"/>
+              </g>
+              <g id="patch-art">
+                <ellipse rx="70" ry="44" fill="url(#patch-glow)"/>
+                <ellipse class="patch-outline" rx="55" ry="33"/>
+                <ellipse rx="37" ry="21" fill="none" stroke="#aba1dc" stroke-opacity=".26"/>
+                <path d="M-49 15q-3-11-9-14m9 14q1-7 5-10m90 1q2-10 8-15m-8 15q-2-8-6-10m-48 29q1-8 6-11" fill="none" stroke="#bcaddc" stroke-opacity=".6" stroke-linecap="round"/>
+                <circle cx="-37" cy="-13" r="1.8" fill="#c9b8f1"/><circle cx="25" cy="22" r="1.7" fill="#c9b8f1"/><circle cx="42" cy="-14" r="1.3" fill="#efd2e8"/>
+              </g>
+            </defs>
+
+            <rect width="800" height="460" fill="url(#sky)"/>
+            <rect width="800" height="290" fill="url(#sky-glow)"/>
+            <rect width="800" height="188" fill="url(#dots)"/>
+            <g fill="#e4cbe8">
+              <circle cx="110" cy="74" r="1.3" opacity=".7"/><circle cx="239" cy="49" r="1.2" opacity=".65"/><circle cx="308" cy="79" r="1" opacity=".8"/>
+              <circle cx="464" cy="39" r="1.3" opacity=".6"/><circle cx="526" cy="104" r="1.1" opacity=".7"/><circle cx="693" cy="61" r="1.4" opacity=".7"/>
+              <use href="#star" transform="translate(154 88) scale(.32)" opacity=".75"/><use href="#star" transform="translate(663 38) scale(.4)" opacity=".8"/>
+              <use href="#star" transform="translate(346 43) scale(.35)" opacity=".72"/><use href="#star" transform="translate(478 82) scale(.23)" opacity=".65"/>
+            </g>
+            <g transform="translate(594 67)">
+              <circle r="37" fill="#e9bdd9" opacity=".05"/><circle r="29" fill="#e9bdd9" opacity=".06"/>
+              <path d="M9-21A23 23 0 1 0 17 16 20 20 0 0 1 9-21Z" fill="#efd2dd" opacity=".9"/>
+              <use href="#star" transform="translate(11 -5) scale(.48)" fill="#efd2dd" opacity=".82"/>
+            </g>
+            <path d="M0 132q88-15 152 11 63 23 130-4 83-30 153-9 75 23 137-1 133-43 228-14v173H0Z" fill="#64517d" opacity=".44"/>
+            <path d="M0 157q77-22 143 2 86 24 159 15 96-28 202-14 59 10 102-7 101-35 194-17v159H0Z" fill="#423758"/>
+            <g fill="#342d48">
+              <use href="#fir" transform="translate(42 67) scale(1.35)"/><use href="#fir" transform="translate(84 101) scale(.87)"/><use href="#fir" transform="translate(119 114) scale(.78)"/>
+              <use href="#fir" transform="translate(260 128) scale(.62)"/><use href="#fir" transform="translate(287 131) scale(.51)"/><use href="#fir" transform="translate(491 135) scale(.52)"/>
+              <use href="#fir" transform="translate(713 93) scale(1.07)"/><use href="#fir" transform="translate(751 77) scale(1.31)"/><use href="#fir" transform="translate(791 102) scale(1.16)"/>
+            </g>
+            <path d="M0 196Q97 155 179 172q91 20 215 14 150 0 247-23 82-17 159 19v278H0Z" fill="url(#meadow)"/>
+            <path d="M0 299q72-5 115 27t109 23q82-18 151 4 65 21 145-2 106-29 159-48 63-25 121-9v166H0Z" fill="#2a2841" opacity=".7"/>
+            <path d="M0 389Q124 351 246 396q81 26 166 15 87-14 174-54 114-36 214 12v91H0Z" fill="#211f36"/>
+            <path d="M-47 353Q81 299 163 256q67-28 148-20t139 2q110-21 175-7t207 87" fill="none" stroke="#9282b2" stroke-width="31" stroke-opacity=".073"/>
+            <path d="M101 287q87-53 194-49 101 8 157-.5 168-25 241 16M147 304q73-39 155-42m215-17q54-4 94 3m-340 73q44-11 85-9m114-4q27-5 67-6M213 195q28 2 53 9m278-14q21-1 47-10" fill="none" stroke="#b4a1cc" stroke-opacity=".18" stroke-linecap="round" stroke-dasharray="8 12 3 12"/>
+            <g fill="#8b7cb3" opacity=".54">
+              <use href="#sprig" transform="translate(100 216) scale(.63)"/><use href="#sprig" transform="translate(53 303) scale(.57)"/>
+              <use href="#sprig" transform="translate(260 274) scale(.26)"/><use href="#sprig" transform="translate(302 202) scale(.41)"/>
+              <use href="#sprig" transform="translate(483 207) scale(.47)"/><use href="#sprig" transform="translate(716 204) scale(.67)"/>
+              <use href="#sprig" transform="translate(734 287) scale(.51)"/><use href="#sprig" transform="translate(590 311) scale(.58)"/>
+              <use href="#sprig" transform="translate(222 334) scale(.48)"/><use href="#sprig" transform="translate(474 340) scale(.29)"/>
+            </g>
+            <g fill="#201c34">
+              <path d="M0 0h62C47 32 35 59 29 89c-4 21-3 47 1 70 3 23 9 43 20 67L0 238Z"/>
+              <path d="M40 98q29-17 46-45-12 33-52 62m-1-53q24-8 34-27-9 25-39 38M800 0h-57c11 23 20 58 24 85 5 45 4 69-4 94-4 15-12 31-22 47l59 17Z"/>
+              <path d="M770 113q-40-21-57-59 13 41 55 69m-1-44q-29-12-42-34 9 30 43 46"/>
+              <use href="#fir" transform="translate(8 65) scale(1.92)"/><use href="#fir" transform="translate(794 72) scale(1.69)"/>
+            </g>
+            <path d="M0 396q86-33 157 9 54 29 130 30 56 1 103 25H0Zm800-1q-64-25-153 17-72 32-142 48h295Z" fill="#19192d"/>
+            <g fill="#51476a">
+              <use href="#sprig" transform="translate(16 417) scale(1.33)"/><use href="#sprig" transform="translate(59 416) scale(.85)"/>
+              <use href="#sprig" transform="translate(107 428) scale(1.03)"/><use href="#sprig" transform="translate(157 436) scale(.59)"/>
+              <use href="#sprig" transform="translate(679 430) scale(.82)"/><use href="#sprig" transform="translate(726 414) scale(1.1)"/>
+              <use href="#sprig" transform="translate(778 409) scale(1.32)"/><use href="#sprig" transform="translate(614 448) scale(.5)"/>
+            </g>
+            <g fill="#b29acb" opacity=".65">
+              <circle cx="58" cy="376" r="2"/><circle cx="92" cy="381" r="1.45"/><circle cx="132" cy="410" r="1.8"/><circle cx="152" cy="395" r="1.4"/>
+              <circle cx="694" cy="399" r="1.5"/><circle cx="735" cy="374" r="1.8"/><circle cx="768" cy="353" r="1.6"/><circle cx="761" cy="416" r="1.3"/>
+              <circle cx="263" cy="372" r="1.2"/><circle cx="310" cy="330" r="1.2"/><circle cx="499" cy="372" r="1.4"/><circle cx="555" cy="338" r="1.2"/>
+            </g>
+            <g fill="#ffcf8e" opacity=".78">
+              <use href="#star" transform="translate(87 260) scale(.25)"/><use href="#star" transform="translate(704 262) scale(.24)"/>
+              <circle cx="120" cy="307" r="1.9"/><circle cx="241" cy="191" r="1.8"/><circle cx="511" cy="181" r="1.8"/><circle cx="665" cy="318" r="1.65"/>
+              <circle cx="350" cy="280" r="1.5"/><circle cx="453" cy="279" r="1.6"/><circle cx="369" cy="383" r="1.4"/><circle cx="422" cy="164" r="1.7"/>
+            </g>
+
+            <g id="home-lantern" transform="translate(400 230)">
+              <ellipse rx="91" ry="66" fill="url(#home-glow)"/>
+              <ellipse class="home-ring" cy="3" rx="48" ry="29" fill="none" stroke="#f3bf81" stroke-opacity=".45"/>
+              <ellipse cy="10" rx="31" ry="13" fill="#1d182d" fill-opacity=".63" stroke="#b98a6a" stroke-opacity=".65"/>
+              <ellipse cy="7" rx="26" ry="9" fill="#92685f"/>
+              <path d="M-7-32v-5a7 7 0 0 1 14 0v5" fill="none" stroke="#ffce8b" stroke-width="2.5"/>
+              <path d="M-13-32h26l5 7-2 29H-16l-2-29Z" fill="#3e2b3d" stroke="#d48f64" stroke-width="1.6"/>
+              <path d="M-13-23h26L11-2h-22Z" fill="url(#glass)"/>
+              <use href="#star" transform="translate(0 -13) scale(.55)" fill="#fff6ca"/>
+              <path d="M-20-25h40M-18 4h36v4h-36Z" fill="#493043" stroke="#ffc07d" stroke-width="1.5" stroke-linejoin="round"/>
+              <path d="M-8-20v16m16-16v16" stroke="#6e443e" stroke-opacity=".6"/>
+            </g>
+            <g id="patch-west" class="patch" transform="translate(179 230)">
+              <ellipse class="boost-glow" rx="83" ry="52" fill="url(#boost-glow)"/>
+              <use href="#patch-art"/>
+              <ellipse class="boost-outline" rx="55" ry="33" fill="none" stroke="#ffce80" stroke-width="2" stroke-dasharray="4 3"/>
+              <g id="spark-west" class="spark"><use href="#spark-art" y="-4"/></g>
+            </g>
+            <g id="patch-east" class="patch" transform="translate(621 230)">
+              <ellipse class="boost-glow" rx="83" ry="52" fill="url(#boost-glow)"/>
+              <use href="#patch-art"/>
+              <ellipse class="boost-outline" rx="55" ry="33" fill="none" stroke="#ffce80" stroke-width="2" stroke-dasharray="4 3"/>
+              <g id="spark-east" class="spark"><use href="#spark-art" y="-4"/></g>
+            </g>
+            <g id="player" transform="translate(400 328)">
+              <ellipse cy="9" rx="19" ry="6" fill="#100f22" opacity=".68"/>
+              <circle cy="-6" r="25" fill="#a7ffe1" opacity=".08"/>
+              <path d="M-14 1C-14-8-7-11-6-16c1 3 4 3 5 3 5-4 4-8 5-9 1 5 6 7 8 11 3 4 4 8 3 12-1 6-6 9-15 9-8 0-14-3-14-9Z" fill="url(#spirit)" stroke="#d7ffed" stroke-width="1.2"/>
+              <ellipse cx="-4.5" cy="-2" rx="1.35" ry="2" fill="#213940"/><ellipse cx="4.5" cy="-2" rx="1.35" ry="2" fill="#213940"/>
+              <path d="M-2.7 3Q0 5 2.7 3" fill="none" stroke="#38616a" stroke-width=".95" stroke-linecap="round"/>
+              <g id="carried-spark" class="carried-spark" visibility="hidden" transform="translate(18 -14)">
+                <circle r="10" fill="#342440" stroke="#ffd18b" stroke-width="1.2"/>
+                <use href="#star" transform="scale(.49)" fill="#ffe1a2"/>
+              </g>
+              <g id="carried-double" visibility="hidden" transform="translate(20 -14)">
+                <rect x="-11" y="-8.5" width="22" height="17" rx="5" fill="#ffd58e"/>
+                <text text-anchor="middle" y="3.4" class="sprite-value">2×</text>
+              </g>
+            </g>
+          </svg>
+          <span class="field-label west" aria-hidden="true">West patch</span>
+          <span class="field-label home" aria-hidden="true">Home lantern</span>
+          <span class="field-label east" aria-hidden="true">East patch</span>
+          <span class="boost-label west" id="boost-west" aria-hidden="true" hidden><b>2×</b> <span>6s</span></span>
+          <span class="boost-label east" id="boost-east" aria-hidden="true" hidden><b>2×</b> <span>6s</span></span>
+        </div>
+
+        <div class="controls" aria-label="Movement controls" role="group">
+          <div class="key-controls">
+            <span class="control-name">Move</span>
+            <div class="direction-buttons">
+              <button type="button" data-direction="left" aria-label="Move left"><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+              <button type="button" data-direction="up" aria-label="Move up"><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+              <button type="button" data-direction="down" aria-label="Move down"><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+              <button type="button" data-direction="right" aria-label="Move right"><svg aria-hidden="true"><use href="#icon-arrow"/></svg></button>
+            </div>
+            <span class="key-alt" aria-hidden="true">/ <kbd>WASD</kbd></span>
+          </div>
+          <span class="drag-help"><svg aria-hidden="true"><use href="#icon-pointer"/></svg> Drag to steer</span>
+        </div>
+        <p class="sr-only" id="move-help">Use the arrow keys or W, A, S and D. You can also drag or tap the glade to steer, use the direction buttons, or open Landmark controls. Escape stops movement.</p>
+        <p class="sr-only" id="play-help">You are the mint spirit. Carry one spark at a time from either patch and touch the center lantern to bank it. After banking, the opposite patch offers a double-value spark for six seconds.</p>
+        <noscript><p class="no-script">Enable JavaScript to play this local preview.</p></noscript>
+      </section>
+
+      <aside class="sidebar" aria-label="Score and guide">
+        <section class="score-card" aria-labelledby="score-title">
+          <div class="score-head">
+            <div>
+              <h2 id="score-title">Light banked</h2>
+              <p class="score"><span id="light-banked">0</span><span class="sr-only"> points</span></p>
+            </div>
+            <span class="score-icon"><svg aria-hidden="true"><use href="#lantern-emblem"/></svg></span>
+          </div>
+          <div class="carry-line"><span><svg aria-hidden="true"><use href="#icon-spark"/></svg> Carrying</span><strong id="carrying" data-value="0">None</strong></div>
+          <p class="game-status" id="game-status" role="status" aria-atomic="true">Pick a patch to collect your first spark.</p>
+        </section>
+
+        <section class="guide-card" aria-labelledby="guide-title">
+          <h2 id="guide-title">How to relay</h2>
+          <ol>
+            <li><span class="step-icon"><svg aria-hidden="true"><use href="#icon-spark"/></svg></span><div><strong>Pick up a spark</strong><p>Move through either patch. Carry one at a time.</p></div></li>
+            <li><span class="step-icon"><svg aria-hidden="true"><use href="#lantern-emblem"/></svg></span><div><strong>Bring it home</strong><p>Touch the center lantern to bank your light.</p></div></li>
+            <li><span class="step-icon multiplier" aria-hidden="true">2×</span><div><strong>Chase the boost</strong><p>Banking gives the other patch double light for 6 seconds.</p></div></li>
+          </ol>
+        </section>
+        <button type="button" id="restart" class="restart"><svg aria-hidden="true"><use href="#icon-reset"/></svg> Restart run</button>
+      </aside>
+    </div>
+
+    <footer class="footer">
+      <p>Local solo play <span aria-hidden="true">·</span> Keep relaying as long as you like.</p>
+      <details class="landmark-controls">
+        <summary>Landmark controls</summary>
+        <div class="landmark-buttons" role="group" aria-label="Steer to a landmark">
+          <button type="button" data-landmark="west">West patch</button>
+          <button type="button" data-landmark="home">Home lantern</button>
+          <button type="button" data-landmark="east">East patch</button>
+        </div>
+      </details>
+    </footer>
+  </main>
+</body>
+</html>
