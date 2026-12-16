@@ -5,6 +5,15 @@ const normalizeProfile = fields => fields ? { displayName: fields.displayName ??
 const conditionalFailure = error => error?.name === 'ConditionalCheckFailedException';
 const expirySeconds = ms => Math.ceil(ms / 1000);
 
+// These fixed transaction fields contain only strings and numbers.
+function attributeValues(fields) {
+  return Object.fromEntries(Object.entries(fields).map(([key, value]) => {
+    if (typeof value === 'string') return [key, { S: value }];
+    if (typeof value === 'number') return [key, { N: String(value) }];
+    throw new Error('invalid_deposit_attribute');
+  }));
+}
+
 export function createDynamoAccountStore({ client, tableName }) {
   if (!client || typeof client.send !== 'function' || typeof tableName !== 'string' || !/^[A-Za-z0-9_.-]{3,255}$/.test(tableName)) {
     throw new Error('invalid_account_store_config');
@@ -59,18 +68,35 @@ export function createDynamoAccountStore({ client, tableName }) {
     return normalizeProfile(result.Attributes);
   }
 
-  async function recordDeposit({ depositId, ownerKey, amount }) {
+  function depositDocumentItems({ depositId, ownerKey, amount }) {
     if (typeof depositId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(depositId) ||
         typeof ownerKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ownerKey) || (amount !== 1 && amount !== 2)) {
       throw new Error('invalid_deposit');
     }
+    return [
+      { Put: { TableName: tableName, Item: { ...address('DEPOSIT', depositId), ownerKey, amount },
+        ConditionExpression: 'attribute_not_exists(pk)' } },
+      { Update: { TableName: tableName, Key: address('PLAYER', ownerKey), UpdateExpression: 'ADD #total :amount',
+        ExpressionAttributeNames: { '#total': 'lifetimeLightBanked' }, ExpressionAttributeValues: { ':amount': amount } } },
+    ];
+  }
+
+  // The world store already uses the low-level DynamoDB client. Return fresh
+  // native transaction items, without making any request or committing a bank.
+  function buildDepositTransactionItems(deposit) {
+    const [{ Put }, { Update }] = depositDocumentItems(deposit);
+    return [
+      { Put: { ...Put, Item: attributeValues(Put.Item) } },
+      { Update: { ...Update, Key: attributeValues(Update.Key),
+        ExpressionAttributeValues: attributeValues(Update.ExpressionAttributeValues) } },
+    ];
+  }
+
+  async function recordDeposit(deposit) {
+    const items = depositDocumentItems(deposit);
+    const { depositId, ownerKey, amount } = deposit;
     try {
-      await client.send(new TransactWriteCommand({ TransactItems: [
-        { Put: { TableName: tableName, Item: { ...address('DEPOSIT', depositId), ownerKey, amount },
-          ConditionExpression: 'attribute_not_exists(pk)' } },
-        { Update: { TableName: tableName, Key: address('PLAYER', ownerKey), UpdateExpression: 'ADD #total :amount',
-          ExpressionAttributeNames: { '#total': 'lifetimeLightBanked' }, ExpressionAttributeValues: { ':amount': amount } } },
-      ] }));
+      await client.send(new TransactWriteCommand({ TransactItems: items }));
       return 'applied';
     } catch {
       // Even a transport error may follow a committed write. A strong matching receipt is proof;
@@ -82,5 +108,6 @@ export function createDynamoAccountStore({ client, tableName }) {
     }
   }
 
-  return Object.freeze({ putFlow, takeFlow, putSession, getSession, deleteSession, getProfile, updateProfile, recordDeposit });
+  return Object.freeze({ putFlow, takeFlow, putSession, getSession, deleteSession, getProfile, updateProfile,
+    buildDepositTransactionItems, recordDeposit });
 }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createAccountService, flowCookie, sessionCookie } from '../account.mjs';
+import { createDynamoAccountStore } from '../store.mjs';
 import { fixtureProvider, fixtureStore } from './fixture.mjs';
 
 const config = { origin: 'https://game.invalid', loginOrigin: 'https://identity.invalid', issuer: 'https://issuer.invalid/local_pool' };
@@ -106,6 +107,33 @@ test('blocks anonymous, wrong-origin, cross-origin edits and duplicate-cookie re
   const failedPage = await svc.handle(request('/account', { headers: { cookie: alice } }));
   assert.equal(failedPage.status, 503);
   assert.doesNotMatch(await failedPage.text(), /private detail|Lifetime light banked/);
+});
+
+test('private bank builder validates the principal and derives the same owner address as the standalone writer', async () => {
+  const requests = [];
+  const store = createDynamoAccountStore({ tableName: 'account-fixture', client: {
+    async send(command) { requests.push(command); return {}; },
+  } });
+  const service = createAccountService({ config, store });
+  const event = { depositId: randomUUID(), issuer: config.issuer, subject: 'fixture-a', amount: 2 };
+  const items = service.buildDepositTransactionItems({ ...event, ownerKey: 'z'.repeat(43) });
+  assert.equal(requests.length, 0);
+  const owner = items[0].Put.Item.ownerKey.S;
+  assert.match(owner, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(owner, 'z'.repeat(43));
+  assert.equal(owner, createHash('sha256').update(JSON.stringify([event.issuer, event.subject])).digest('base64url'));
+  assert.notEqual(service.buildDepositTransactionItems({ ...event, subject: 'fixture-b' })[0].Put.Item.ownerKey.S, owner);
+  assert.equal(items[1].Update.Key.pk.S, `PLAYER#${owner}`);
+  for (const invalidPrincipal of [{ issuer: 'https://wrong.invalid' }, { subject: ' ' }, { subject: undefined }]) {
+    assert.throws(() => service.buildDepositTransactionItems({ ...event, ...invalidPrincipal }), /invalid_verified_principal/);
+  }
+  for (const invalidDeposit of [{ depositId: 'short' }, { amount: 3 }]) {
+    assert.throws(() => service.buildDepositTransactionItems({ ...event, ...invalidDeposit }), /invalid_confirmed_deposit/);
+  }
+  assert.equal(requests.length, 0);
+  assert.equal(await service.recordConfirmedDeposit(event), 'applied');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].input.TransactItems[0].Put.Item.ownerKey, owner);
 });
 
 test('callback is cookie/state-bound, one-time and expires; expired sessions cannot bank', async () => {

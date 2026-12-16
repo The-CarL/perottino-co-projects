@@ -133,11 +133,19 @@ export function createAccountService({ config, provider, store, clock = Date.now
     return { displayName, appearance };
   }
 
-  async function recordConfirmedDeposit({ depositId, issuer, subject, amount }) {
+  function verifiedDeposit({ depositId, issuer, subject, amount }) {
     if (typeof depositId !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(depositId) || (amount !== 1 && amount !== 2)) {
       throw new Error('invalid_confirmed_deposit');
     }
-    return store.recordDeposit({ depositId, ownerKey: ownerKey({ issuer, subject }), amount });
+    return { depositId, ownerKey: ownerKey({ issuer, subject }), amount };
+  }
+
+  function buildDepositTransactionItems(deposit) {
+    return store.buildDepositTransactionItems(verifiedDeposit(deposit));
+  }
+
+  async function recordConfirmedDeposit(deposit) {
+    return store.recordDeposit(verifiedDeposit(deposit));
   }
 
   function page(state, profile = null, message = null, status = 200) {
@@ -230,5 +238,6 @@ export function createAccountService({ config, provider, store, clock = Date.now
       return api ? json(503, { error: 'account_unavailable' }) : page('unavailable', null, null, 503);
     }
   }
-  return Object.freeze({ handle, resolveVerifiedPrincipal, readPublicAppearance, recordConfirmedDeposit });
+  return Object.freeze({ handle, resolveVerifiedPrincipal, readPublicAppearance,
+    buildDepositTransactionItems, recordConfirmedDeposit });
 }

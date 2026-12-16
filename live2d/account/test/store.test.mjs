@@ -52,6 +52,59 @@ test('strong session/profile reads, expiry metadata, no cosmetic mutation of lif
   assert.deepEqual(history[4][1].ExpressionAttributeNames, { '#name': 'displayName', '#look': 'appearance' });
 });
 
+test('deposit builder synchronously returns native transaction items in order without IO', () => {
+  const { store, history } = setup();
+  const inputs = [event, { depositId: 'a'.repeat(14) + '_-', ownerKey: 'b'.repeat(41) + '-_', amount: 1 },
+    { ...event, depositId: 'z'.repeat(128) }];
+  for (const { depositId, ownerKey, amount } of inputs) {
+    assert.deepEqual(store.buildDepositTransactionItems({ depositId, ownerKey, amount }), [
+      { Put: {
+        TableName: table,
+        Item: { pk: { S: `DEPOSIT#${depositId}` }, ownerKey: { S: ownerKey }, amount: { N: String(amount) } },
+        ConditionExpression: 'attribute_not_exists(pk)',
+      } },
+      { Update: {
+        TableName: table,
+        Key: { pk: { S: `PLAYER#${ownerKey}` } },
+        UpdateExpression: 'ADD #total :amount',
+        ExpressionAttributeNames: { '#total': 'lifetimeLightBanked' },
+        ExpressionAttributeValues: { ':amount': { N: String(amount) } },
+      } },
+    ]);
+  }
+  assert.deepEqual(history, []);
+});
+
+test('deposit builder returns fresh items, including nested AttributeValues', () => {
+  const { store } = setup();
+  const first = store.buildDepositTransactionItems(event);
+  const second = store.buildDepositTransactionItems(event);
+  assert.deepEqual(second, first);
+
+  function assertFresh(left, right, path) {
+    if (left === null || typeof left !== 'object') return;
+    assert.notStrictEqual(left, right, `shared reference at ${path}`);
+    for (const key of Object.keys(left)) assertFresh(left[key], right[key], `${path}.${key}`);
+  }
+  assertFresh(first, second, 'TransactItems');
+});
+
+test('deposit builder synchronously rejects invalid fields without IO', () => {
+  const { store, history } = setup();
+  const invalid = {
+    depositId: [undefined, 123, '', 'd'.repeat(15), 'd'.repeat(129), 'invalid/deposit-id'],
+    ownerKey: [undefined, 123, '', 'a'.repeat(42), 'a'.repeat(44), 'a'.repeat(42) + '/'],
+    amount: [undefined, null, '2', 0, -1, 1.5, 3, NaN, Infinity],
+  };
+  for (const [field, values] of Object.entries(invalid)) {
+    for (const value of values) {
+      assert.throws(() => store.buildDepositTransactionItems({ ...event, [field]: value }),
+        { message: 'invalid_deposit' }, `${field}=${String(value)}`);
+    }
+  }
+  assert.deepEqual(history, []);
+});
+
 test('atomic receipt + ADD, exact replays only, and unresolved failures stay retryable', async () => {
   let result = 'success';
   const { store, history } = setup(name => {
