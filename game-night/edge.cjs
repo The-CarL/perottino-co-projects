@@ -29,11 +29,11 @@ const store = {
     } catch (e) { if (conditional(e)) return false; throw e; }
   },
 };
-const run = service(store);
 const authConfig = process.env.CUSTOMER_AUTH ? (() => {
   const { readAuthConfig } = loadAuth('./auth-flow.cjs');
   return readAuthConfig(JSON.parse(process.env.CUSTOMER_AUTH));
 })() : null;
+const run = service(store, undefined, { requireHost: Boolean(runAuth) });
 const runAuth = authConfig ? (() => {
   const { authService } = loadAuth('./auth-session.cjs');
   const { authStore } = loadAuth('./auth-store.cjs');
@@ -55,13 +55,14 @@ exports.handler = async e => {
   const match = /^\/api\/(create|join|state)$/.exec(e.rawPath);
   if (!match) return json(404,{error:'Not found.'});
   if (method !== 'POST') return json(405,{error:'POST required.'});
+  if (authConfig && e.headers?.origin !== authConfig.appOrigin) return json(403,{error:'Use the game site to access rooms.'});
   if (!e.headers?.['content-type']?.match(/^application\/json(?:\s*;|$)/i)) return json(415,{error:'JSON required.'});
   if (e.isBase64Encoded || !e.body || Buffer.byteLength(e.body) > 1024) return json(400,{error:'Invalid request body.'});
   let input;
   try { input = JSON.parse(e.body); } catch { return json(400,{error:'Invalid JSON.'}); }
   if (!input || typeof input !== 'object' || Array.isArray(input)) return json(400,{error:'Invalid JSON.'});
   try {
-    const {status,data} = await run(match[1], input);
+    const {status,data} = await run(match[1], input, () => runAuth?.readIdentity(e));
     return json(status,data);
   } catch(e) {
     console.error('room storage operation failed', { operation:match[1], category: e.name });

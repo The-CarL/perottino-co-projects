@@ -52,6 +52,8 @@ test('only the initiating browser can finish, and concurrent callbacks exchange 
   assert.match(session, /^__Host-signal-host=.*; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=28800$/);
   const host = [cookiePair(session)];
   assert.equal((await b(event('/auth/session', host))).statusCode, 204);
+  assert.equal((await b.readIdentity(event('/api/create', host))).subject, 'host-1');
+  assert.equal(await b.readIdentity(event('/api/create', [...host, ...host])), null);
   assert.equal((await b(event('/auth/session'))).statusCode, 401);
   assert.equal((await a(event('/auth/logout', host, '', 'POST', 'https://other.example'))).statusCode, 403);
   assert.equal((await b(event('/auth/session', host))).statusCode, 204);
@@ -60,6 +62,7 @@ test('only the initiating browser can finish, and concurrent callbacks exchange 
   assert.equal(new URL(logout.headers.location).searchParams.get('logout_uri'), config.logoutUrl);
   assert.match(logout.cookies[1], /Max-Age=0$/);
   assert.equal((await b(event('/auth/session', host))).statusCode, 401);
+  assert.equal(await b.readIdentity(event('/api/create', host)), null);
 });
 
 test('browser logout returns a non-cacheable managed logout destination and clears the session', async () => {

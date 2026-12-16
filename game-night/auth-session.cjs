@@ -19,6 +19,12 @@ function readCookie(event, name) {
 }
 
 function authService(config, store, { now = () => Math.floor(Date.now()/1000), exchange = exchangeIdentity } = {}) {
+  const readIdentity = async event => {
+    const session = readCookie(event, sessionCookie);
+    const identity = session && await store.read(`host#${session}`);
+    return identity?.expires > now() && identity.issuer === config.issuer &&
+      typeof identity.subject === 'string' && identity.subject ? identity : null;
+  };
   const respond = (statusCode, body = '', cookies = [], location) => ({ statusCode, body, cookies, headers: {
     'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
     'x-content-type-options': 'nosniff', ...(location ? { location } : {}),
@@ -31,7 +37,7 @@ function authService(config, store, { now = () => Math.floor(Date.now()/1000), e
     return response;
   };
   const retry = () => recover(400, 'Sign-in did not finish. Return to the app and start sign-in again.', [cookie(loginCookie, '', 0)]);
-  return async event => {
+  const handler = async event => {
     const method = event.requestContext?.http?.method;
     const path = event.rawPath;
     if (!['/auth/login', '/auth/callback', '/auth/session', '/auth/logout'].includes(path)) return respond(404);
@@ -75,13 +81,13 @@ function authService(config, store, { now = () => Math.floor(Date.now()/1000), e
         }
         return redirect(url.href, cleared);
       }
-      const identity = session && await store.read(`host#${session}`);
-      return identity?.expires > time && identity.issuer === config.issuer && identity.subject
+      return await readIdentity(event)
         ? respond(204) : respond(401, 'Sign-in required.');
     } catch {
       // Fail closed during storage outages. Never log provider URLs, cookie values or payloads.
       return recover(503, 'Account service unavailable. Return to the app and check your sign-in before trying again.');
     }
   };
+  return Object.assign(handler, { readIdentity });
 }
 module.exports = { authService };

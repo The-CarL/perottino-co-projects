@@ -5,10 +5,12 @@ const { service } = require('./room.cjs');
 const key = () => randomBytes(24).toString('base64url');
 function fixture() {
   const rooms = new Map(); let now = 1000;
-  return { rooms, advance: d => { now += d; }, run: service({
+  const store = {
     admit: async () => true, get: async id => structuredClone(rooms.get(id)),
     put: async (room, rev) => { if (rooms.get(room.id)?.rev !== rev) return false; rooms.set(room.id,structuredClone(room)); return true; },
-  }, () => now) };
+  };
+  return { rooms, advance: d => { now += d; }, run: service(store, () => now),
+    candidate: service(store, () => now, { requireHost: true }) };
 }
 test('private room, invite-only join, original seat recovery and redaction', async () => {
   const { run,rooms } = fixture();
@@ -47,4 +49,34 @@ test('rejects malformed names and seat secrets',async () => {
   const { run } = fixture();
   a.equal((await run('create',{name:'<script>',secret:key()})).status,400);
   a.equal((await run('create',{name:'Host',secret:'short'})).status,400);
+});
+test('candidate rooms bind host operations to the verified account and keep guest recovery independent', async () => {
+  const { rooms, run, candidate } = fixture();
+  const secret = key(), guestSecret = key();
+  const input = { name: 'Host', secret };
+  const owner = async () => ({ issuer: 'fixture:pool', subject: 'fixture-owner' });
+  const other = async () => ({ issuer: 'fixture:pool', subject: 'fixture-other' });
+  const wrongPool = async () => ({ issuer: 'fixture:other-pool', subject: 'fixture-owner' });
+  a.equal((await candidate('create', { ...input, owner: await owner() })).status, 401);
+  const { data: host } = await candidate('create', input, owner);
+  const { roomId, invite } = host;
+  a.equal((await candidate('create', input, owner)).data.seatId, host.seatId);
+  a.notEqual((await candidate('create', input, other)).data.roomId, roomId);
+  a.equal((await candidate('state', { roomId, secret })).status, 401);
+  a.equal((await candidate('state', { roomId, secret }, other)).status, 404);
+  a.equal((await candidate('state', { roomId, secret }, wrongPool)).status, 404);
+  a.equal((await candidate('state', { roomId, secret }, owner)).data.invite, invite);
+  const { data: guest } = await candidate('join', { roomId, invite, secret: guestSecret, name: 'Guest' });
+  a.equal((await candidate('state', { roomId, secret: guestSecret }, async () => {
+    throw new Error('guest recovery does not read an account session');
+  })).data.seatId, guest.seatId);
+  a.equal(guest.invite, undefined);
+  a.equal(guest.owner, undefined);
+  a.equal(host.owner, undefined);
+  a.ok(!JSON.stringify(rooms.get(roomId)).includes('fixture-owner'));
+
+  const { data: preview } = await run('create', input);
+  a.equal((await candidate('state', { roomId: preview.roomId, secret }, owner)).status, 404);
+  a.equal((await run('state', { roomId, secret })).status, 404);
+  a.equal((await run('state', { roomId, secret: guestSecret })).status, 404);
 });
