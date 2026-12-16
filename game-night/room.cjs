@@ -13,10 +13,36 @@ function view(room, seat) {
     ...(seat.role === 'host' ? { invite: room.invite } : {}) };
 }
 const ownerKey = identity => identity && digest(JSON.stringify([identity.issuer, identity.subject]));
+const directoryId = owner => `host-rooms:${owner}`;
+async function registerRoom(store, owner, room, time) {
+  const id = directoryId(owner);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const previous = await store.get(id);
+    const rooms = (previous?.rooms ?? []).filter(entry => entry.expires > time);
+    if (rooms.some(entry => entry.id === room.id)) return null;
+    if (rooms.length >= 30) return failure(429, 'You have too many active rooms. Try again after a room expires.');
+    rooms.push({ id: room.id, expires: room.expires });
+    if (await store.put({ id, rev: (previous?.rev ?? 0) + 1, expires: Math.max(...rooms.map(entry => entry.expires)), rooms }, previous?.rev)) return null;
+  }
+  return failure(503, 'Could not save the room to your account. Please try again.');
+}
 function service(store, now = () => Math.floor(Date.now()/1000), { requireHost = false } = {}) {
-  return async (op, input, getIdentity = async () => null) => {
+  return async (op, input, readIdentity = async () => null) => {
     const time = now();
     const inMode = room => Boolean(room.owner) === requireHost;
+    let identity;
+    const getIdentity = () => identity ??= Promise.resolve().then(readIdentity);
+    if (op === 'host-rooms') {
+      if (!requireHost) return closed();
+      if (!await store.admit(op, time, 180)) return failure(429, 'Room service is busy. Try again in a minute.');
+      const owner = ownerKey(await getIdentity());
+      if (!owner) return failure(401, 'Sign in to see your rooms.');
+      const directory = await store.get(directoryId(owner));
+      const rooms = await Promise.all((directory?.rooms ?? []).filter(entry => entry.expires > time)
+        .map(entry => store.get(entry.id)));
+      return success({ rooms: rooms.filter(room => room?.owner === owner && room.expires > time).reverse()
+        .map(room => ({ roomId: room.id, hostName: room.seats[0].name, expires: room.expires })) });
+    }
     if (op === 'create' || op === 'join') {
       if (!valid(input.secret)) return failure(400, 'Invalid seat request.');
       if (typeof input.name !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N} _'-]{0,23}$/u.test(input.name.trim())) {
@@ -32,6 +58,10 @@ function service(store, now = () => Math.floor(Date.now()/1000), { requireHost =
       const namespace = owner ? `host-room:${owner}:` : 'room:';
       const room = { id: createHash('sha256').update(namespace+secret).digest().subarray(0,24).toString('base64url'),
         invite: token(), rev: 1, expires: time + 86400, seats: [seat], ...(owner ? { owner } : {}) };
+      if (owner) {
+        const blocked = await registerRoom(store, owner, room, time);
+        if (blocked) return blocked;
+      }
       if (!await store.put(room)) {
         const existing = await store.get(room.id);
         const host = existing?.seats[0];
@@ -41,13 +71,14 @@ function service(store, now = () => Math.floor(Date.now()/1000), { requireHost =
       return success(view(room, seat));
     }
     if (!valid(input.roomId)) return closed();
-    if (op === 'join' && !valid(input.invite) || op === 'state' && !valid(input.secret)) return closed();
+    const accountRecovery = requireHost && op === 'state' && input.asHost === true;
+    if (op === 'join' && !valid(input.invite) || op === 'state' && !accountRecovery && !valid(input.secret)) return closed();
     if (!await store.admit(op, time, op === 'join' ? 120 : 1200)) return failure(429, 'Room service is busy. Try again in a minute.');
     for (let attempt = 0; attempt < 5; attempt++) {
       const room = await store.get(input.roomId);
       if (!room || room.expires <= time || !inMode(room)) return closed();
       if (op === 'state') {
-        const seat = room.seats.find(s => matches(s.key, input.secret));
+        const seat = accountRecovery ? room.seats[0] : room.seats.find(s => matches(s.key, input.secret));
         if (seat?.role === 'host' && requireHost) {
           const owner = ownerKey(await getIdentity());
           if (!owner) return failure(401, 'Sign in to recover your host seat.');

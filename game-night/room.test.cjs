@@ -80,3 +80,29 @@ test('candidate rooms bind host operations to the verified account and keep gues
   a.equal((await run('state', { roomId, secret })).status, 404);
   a.equal((await run('state', { roomId, secret: guestSecret })).status, 404);
 });
+test('only the owning account can discover and resume active rooms without a seat secret', async () => {
+  const { candidate, run, advance } = fixture();
+  const hostA = async () => ({ issuer: 'fixture:pool', subject: 'host-a' });
+  const hostB = async () => ({ issuer: 'fixture:pool', subject: 'host-b' });
+  const created = await Promise.all(['Host A', 'Second room'].map(name =>
+    candidate('create', { name, secret: key() }, hostA)));
+  a.ok(created.every(result => result.status === 200));
+  const [{ data: host }] = created;
+  const { roomId, seatId, invite } = host;
+  const other = await candidate('create', { name: 'Host B', secret: key() }, hostB);
+  const query = { owner: await hostA(), roomId };
+  a.equal((await candidate('host-rooms', query)).status, 401);
+  a.equal((await run('host-rooms', {}, hostA)).status, 404);
+  a.deepEqual((await candidate('host-rooms', query, hostB)).data.rooms.map(room => room.roomId), [other.data.roomId]);
+  const { data } = await candidate('host-rooms', {}, hostA);
+  a.deepEqual(new Set(data.rooms.map(room => room.roomId)), new Set(created.map(result => result.data.roomId)));
+  a.ok(data.rooms.every(room => room.invite === undefined && room.seats === undefined));
+  a.equal((await candidate('state', { roomId, asHost: true, secret: invite })).status, 401);
+  a.equal((await candidate('state', { roomId, asHost: true }, hostB)).status, 404);
+  const recovered = await candidate('state', { roomId, asHost: true }, hostA);
+  a.equal(recovered.data.seatId, seatId);
+  a.equal(recovered.data.invite, invite);
+  advance(86400);
+  a.deepEqual((await candidate('host-rooms', {}, hostA)).data, { rooms: [] });
+  a.equal((await candidate('state', { roomId, asHost: true }, hostA)).status, 404);
+});

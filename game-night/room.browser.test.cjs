@@ -103,19 +103,34 @@ test('transient failure on reload retains the seat and reconnects to it', async 
 test('candidate account controls recover from an outage and sign out with a same-origin POST', async t => {
   let sessionStatus = 503;
   let logoutOrigin;
+  const roomId = 'r'.repeat(32), invite = 'i'.repeat(32);
   const server = createServer((req, res) => {
-    if (req.url === '/auth/session') return res.writeHead(sessionStatus).end();
-    if (req.url === '/auth/login') {
+    const path = new URL(req.url, 'http://localhost').pathname;
+    if (path === '/auth/session') return res.writeHead(sessionStatus).end();
+    if (path === '/auth/login') {
       sessionStatus = 204; // Models a completed managed flow; no live provider.
       return res.writeHead(303, { location: '/' }).end();
     }
-    if (req.url === '/auth/logout' && req.method === 'POST') {
+    if (path === '/auth/logout' && req.method === 'POST') {
       logoutOrigin = req.headers.origin;
       if (logoutOrigin !== origin || req.headers.accept !== 'application/json') return res.writeHead(403).end();
       sessionStatus = 401;
       return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ logout: 'https://login.example/logout' }));
     }
-    const asset = assets.get(req.url);
+    if (path === '/api/host-rooms' || path === '/api/state') {
+      const chunks = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', () => {
+        const payload = JSON.parse(Buffer.concat(chunks));
+        const valid = path === '/api/host-rooms' || (payload.asHost === true && payload.roomId === roomId && !payload.secret);
+        const body = path === '/api/host-rooms' ? { rooms: [{ roomId, hostName: 'Recovered host', expires: 1797400000 }] } :
+          { roomId, seatId: 'host-seat', host: true, invite, seats: [{ id: 'host-seat', name: 'Recovered host', role: 'host' }] };
+        const status = sessionStatus === 204 && valid ? 200 : 401;
+        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? body : { error: 'Sign in.' }));
+      });
+      return;
+    }
+    const asset = assets.get(path);
     if (!asset) return res.writeHead(404).end();
     res.writeHead(200, { 'content-type': asset[0], 'referrer-policy': 'no-referrer',
       'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'" });
@@ -137,6 +152,11 @@ test('candidate account controls recover from an outage and sign out with a same
   await retry.click();
   const signIn = page.getByRole('link', { name: 'Open host sign-in' });
   await signIn.click();
+  await page.getByText('Signed in as a host.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Find my active rooms' }).click();
+  await page.getByRole('link', { name: /^Resume as Recovered host/ }).click();
+  await page.getByText('Your seat: Recovered host (host)', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('host'), '1');
   await page.getByText('Signed in as a host.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await page.getByText('Managed logout fixture').waitFor();

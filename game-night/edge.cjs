@@ -52,8 +52,9 @@ exports.handler = async e => {
     return reply(200,asset[0],method === 'HEAD' ? '' : body);
   }
   if (e.rawPath === '/health' && method === 'GET') return json(200,{ build: process.env.BUILD, slice:'private-room' });
-  const match = /^\/api\/(create|join|state)$/.exec(e.rawPath);
+  const match = /^\/api\/(create|join|state|host-rooms)$/.exec(e.rawPath);
   if (!match) return json(404,{error:'Not found.'});
+  if (match[1] === 'host-rooms' && !runAuth) return json(404,{error:'Not found.'});
   if (method !== 'POST') return json(405,{error:'POST required.'});
   if (authConfig && e.headers?.origin !== authConfig.appOrigin) return json(403,{error:'Use the game site to access rooms.'});
   if (!e.headers?.['content-type']?.match(/^application\/json(?:\s*;|$)/i)) return json(415,{error:'JSON required.'});
