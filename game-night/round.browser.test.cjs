@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const { service } = require('./room.cjs');
 
-test('phone-width isolated sessions play, reconcile a lost clue response, replay and see only their own history', async t => {
+test('phone-width sessions freeze pending drafts, reconcile a lost response, replay and isolate history', { timeout: 90_000 }, async t => {
   const rows = new Map();
   const run = service({
     admit: async () => true,
@@ -69,6 +69,18 @@ test('phone-width isolated sessions play, reconcile a lost clue response, replay
   };
   const button = (p, name) => p.getByRole('button', { name, exact: true });
   const heading = (p, name) => p.getByRole('heading', { name, exact: true }).waitFor();
+  async function hold(p, action, respond = route => route.continue()) {
+    const url = `${origin}/api/${action}`;
+    let release, arrived;
+    const ready = new Promise(resolve => { arrived = resolve; });
+    const gate = new Promise(resolve => { release = resolve; });
+    await p.route(url, async route => {
+      arrived(route.request());
+      await gate;
+      await respond(route);
+    }, { times: 1 });
+    return { ready, release };
+  }
   async function join(p, name, label = 'Join room') {
     await p.getByLabel('Your display name').fill(name);
     await button(p, label).click();
@@ -97,10 +109,32 @@ test('phone-width isolated sessions play, reconcile a lost clue response, replay
   await guest1.reload(); await heading(guest1, 'Write a clue');
   assert.equal(await guest1.getByLabel('Your clue (1–60 characters)').inputValue(), 'Clue one');
   assert.equal(await guest2.getByLabel('Your clue (1–60 characters)').inputValue(), '');
+  const clueInput = guest1.getByLabel('Your clue (1–60 characters)');
+  const rejected = await hold(guest1, 'clue', route => route.fulfill({
+    status: 400, json: { error: 'Invalid clue fixture.' },
+  }));
+  try {
+    await button(guest1, 'Lock clue').click();
+    assert.equal((await rejected.ready).postDataJSON().text, 'Clue one');
+    assert.equal(await clueInput.isDisabled(), true);
+    assert.equal(await button(guest1, 'Lock clue').isDisabled(), true);
+    assert.equal(await clueInput.inputValue(), 'Clue one');
+  } finally { rejected.release(); }
+  await guest1.getByText('Invalid clue fixture.', { exact: true }).waitFor();
+  assert.equal(await clueInput.isEnabled(), true);
+  assert.equal(await button(guest1, 'Lock clue').isEnabled(), true);
   const before = clueEvents.length;
   loseClue = failRead = true;
-  await button(guest1, 'Lock clue').click();
+  const check = await hold(guest1, 'state');
+  try {
+    await button(guest1, 'Lock clue').click();
+    await check.ready;
+    assert.equal(await clueInput.isDisabled(), true);
+    assert.equal(await button(guest1, 'Lock clue').isDisabled(), true);
+    assert.equal(await clueInput.inputValue(), 'Clue one');
+  } finally { check.release(); }
   await guest1.getByText('Could not confirm that action.', { exact: false }).waitFor();
+  assert.equal(await clueInput.isDisabled(), true);
   assert.equal(await button(guest1, 'Lock clue').isDisabled(), true);
   assert.deepEqual(clueEvents.slice(before), ['clue', 'state']);
   failRead = false;
@@ -120,11 +154,23 @@ test('phone-width isolated sessions play, reconcile a lost clue response, replay
   assert.deepEqual(await list.allTextContents(), swapped);
   await guest2.reload(); await heading(guest2, 'Order the clues');
   assert.deepEqual(await list.allTextContents(), swapped);
-  for (const p of [host, guest1, guest2]) {
-    if (p !== guest2) await refresh(p, 'Order the clues');
+  for (const p of [host, guest1]) {
+    await refresh(p, 'Order the clues');
     await button(p, 'Lock order').click();
-    if (p !== guest2) await p.getByText('Your order is locked.', { exact: false }).waitFor();
+    await p.getByText('Your order is locked.', { exact: false }).waitFor();
   }
+  const ballot = await hold(guest2, 'ballot');
+  try {
+    await button(guest2, 'Lock order').tap();
+    await ballot.ready;
+    assert.equal(await button(guest2, 'Lock order').isDisabled(), true);
+    assert.equal(await guest2.locator('#round .move-controls button:enabled').count(), 0);
+    const move = button(guest2, `Move ${swapped[0]} down`);
+    await move.scrollIntoViewIfNeeded();
+    const { x, y, width, height } = await move.boundingBox();
+    await guest2.touchscreen.tap(x + width / 2, y + height / 2);
+    assert.deepEqual(await list.allTextContents(), swapped);
+  } finally { ballot.release(); }
   await heading(guest2, 'Round result');
   await refresh(host, 'Round result');
   assert.match(await host.locator('#round').innerText(), /of 9 pairs correct/);

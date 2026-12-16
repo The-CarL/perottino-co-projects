@@ -190,6 +190,7 @@ function reconnectFailure(e) {
 async function connect() {
   if (busy || signingOut || (!asHost && !valid(secret))) return;
   busy = true;
+  const unfreeze = freezeRound();
   try {
     show(await api('state', seatPayload()));
     history.replaceState(null,'','/?room='+roomId+(asHost ? '&host=1' : ''));
@@ -197,7 +198,7 @@ async function connect() {
   } catch(e) {
     reconnectFailure(e);
   }
-  finally { busy = false; }
+  finally { busy = false; unfreeze(); }
 }
 async function enterRoom() {
   if (busy || signingOut) return;
@@ -381,10 +382,25 @@ function renderRound(data) {
   });
   if (moveFocus) roomTitle.focus();
 }
+// Keep the submitted draft visible, but prevent edits until the server
+// confirms what happened. Do not re-enable controls disabled by room state.
+function freezeRound() {
+  const controls = [...$('round').querySelectorAll('input:enabled, button:enabled')];
+  const focused = controls.includes(document.activeElement) ? document.activeElement : null;
+  if (focused) $('room-title').focus();
+  for (const control of controls) control.disabled = true;
+  return () => {
+    if (needsRefresh) return;
+    for (const control of controls) if (control.isConnected) control.disabled = false;
+    if (focused?.isConnected && document.activeElement === $('room-title')) focused.focus();
+  };
+}
 async function roundAction(action, extra = {}) {
   if (busy || signingOut || needsRefresh || !current?.round) return;
   const previous = current.round;
   busy = true;
+  const unfreeze = freezeRound();
+  status('Updating the room…');
   try {
     show(await api(action, { ...seatPayload(), phase: previous.phase, roundId: previous.id, ...extra }));
     status(action === 'clue' ? 'Clue locked.' : action === 'ballot' ? 'Order locked.' : 'Room updated.');
@@ -392,6 +408,7 @@ async function roundAction(action, extra = {}) {
     if (error.status === 400) { status(error.message); return; }
     // Never resubmit automatically. First ask the server what this seat can do now.
     needsRefresh = true;
+    status('Checking whether the room accepted that action…');
     try {
       const data = await api('state', seatPayload());
       show(data);
@@ -407,5 +424,5 @@ async function roundAction(action, extra = {}) {
         status('Could not confirm that action. Refresh to check server status before trying again.');
       }
     }
-  } finally { busy = false; }
+  } finally { busy = false; unfreeze(); }
 }
