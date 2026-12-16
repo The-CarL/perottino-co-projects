@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('node:fs');
+const { join } = require('node:path');
 const read = path => fs.readFileSync(path,'utf8');
 const assets = {'/':['text/html',read('index.html')],'/style.css':['text/css',read('style.css')],'/client.js':['text/javascript',read('client.js')]};
 const model = read('room.cjs').replace(/^module\.exports.*$/m,'');
@@ -51,5 +52,6 @@ const template = { AWSTemplateFormatVersion:'2010-09-09', Description:'Signal St
     UrlPermission:resource('AWS::Lambda::Permission',{FunctionName:ref('App'),Principal:'*',Action:'lambda:InvokeFunctionUrl',FunctionUrlAuthType:'NONE'},{DependsOn:'Origin'}),
     ViaUrlPermission:resource('AWS::Lambda::Permission',{FunctionName:ref('App'),Principal:'*',Action:'lambda:InvokeFunction',InvokedViaFunctionUrl:true},{DependsOn:'Origin'})
   },Outputs:{Url:{Value:attr('Origin','FunctionUrl')},Table:{Value:ref('Rooms')}}};
-fs.writeFileSync('/tmp/signal-stack-template.json',JSON.stringify(template));
-fs.writeFileSync('/tmp/signal-stack-tags.json',JSON.stringify(tags));
+const outputDir = process.env.DEPLOY_OUTPUT_DIR || '/tmp';
+fs.writeFileSync(join(outputDir,'signal-stack-template.json'),JSON.stringify(template));
+fs.writeFileSync(join(outputDir,'signal-stack-tags.json'),JSON.stringify(tags));

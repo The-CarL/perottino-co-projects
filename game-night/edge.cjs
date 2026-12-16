@@ -33,12 +33,12 @@ const authConfig = process.env.CUSTOMER_AUTH ? (() => {
   const { readAuthConfig } = loadAuth('./auth-flow.cjs');
   return readAuthConfig(JSON.parse(process.env.CUSTOMER_AUTH));
 })() : null;
-const run = service(store, undefined, { requireHost: Boolean(runAuth) });
 const runAuth = authConfig ? (() => {
   const { authService } = loadAuth('./auth-session.cjs');
   const { authStore } = loadAuth('./auth-store.cjs');
   return authService(authConfig, authStore(db, process.env.TABLE, store.admit));
 })() : null;
+const run = service(store, undefined, { requireHost: Boolean(runAuth) });
 const headers = { 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" };
 const reply = (statusCode, type, body) => ({ statusCode, headers: {...headers, 'content-type':type+'; charset=utf-8'}, body });
