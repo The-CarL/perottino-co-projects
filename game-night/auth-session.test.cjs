@@ -62,6 +62,23 @@ test('only the initiating browser can finish, and concurrent callbacks exchange 
   assert.equal((await b(event('/auth/session', host))).statusCode, 401);
 });
 
+test('browser logout returns a non-cacheable managed logout destination and clears the session', async () => {
+  const run = fixture().instance();
+  const { jar, query } = await login(run);
+  const callback = await run(event('/auth/callback', jar, query));
+  const host = [cookiePair(callback.cookies[1])];
+  const request = event('/auth/logout', host, '', 'POST');
+  request.headers.accept = 'application/json';
+  const response = await run(request);
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  const target = new URL(JSON.parse(response.body).logout);
+  assert.equal(target.origin, config.loginOrigin);
+  assert.equal(target.pathname, '/logout');
+  assert.ok(response.cookies.every(value => value.endsWith('Max-Age=0')));
+  assert.equal((await run(event('/auth/session', host))).statusCode, 401);
+});
+
 test('expiry, provider cancellation and an exchange failure do not allow replay; fresh sign-in recovers', async () => {
   const f = fixture(), run = f.instance();
   let attempt = await login(run);

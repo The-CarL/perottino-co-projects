@@ -24,7 +24,13 @@ function authService(config, store, { now = () => Math.floor(Date.now()/1000), e
     'x-content-type-options': 'nosniff', ...(location ? { location } : {}),
   } });
   const redirect = (url, cookies) => respond(303, '', cookies, url);
-  const retry = () => respond(400, 'Sign-in did not finish. Return to the app and start sign-in again.', [cookie(loginCookie, '', 0)]);
+  const recover = (status, message, cookies = []) => {
+    const response = respond(status, `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Host account — Signal Stack</title><main><h1>Host account</h1><p>${message}</p><a href="/">Return to Signal Stack</a></main></html>`, cookies);
+    response.headers['content-type'] = 'text/html; charset=utf-8';
+    response.headers['content-security-policy'] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    return response;
+  };
+  const retry = () => recover(400, 'Sign-in did not finish. Return to the app and start sign-in again.', [cookie(loginCookie, '', 0)]);
   return async event => {
     const method = event.requestContext?.http?.method;
     const path = event.rawPath;
@@ -35,10 +41,10 @@ function authService(config, store, { now = () => Math.floor(Date.now()/1000), e
     const browser = readCookie(event, loginCookie);
     try {
       if (path === '/auth/login') {
-        if (!await store.admit('login', time, 120)) return respond(429, 'Sign-in is busy. Try again shortly.');
+        if (!await store.admit('login', time, 120)) return recover(429, 'Sign-in is busy. Try again shortly.');
         const binding = key();
         const { transaction, url } = beginLogin(config, time);
-        if (!await store.create(`login#${digest(binding)}`, transaction, transaction.state)) return respond(503);
+        if (!await store.create(`login#${digest(binding)}`, transaction, transaction.state)) return recover(503, 'Sign-in could not start. Try again shortly.');
         return redirect(url, [cookie(loginCookie, binding, transaction.expires - time)]);
       }
       if (path === '/auth/callback') {
@@ -61,14 +67,20 @@ function authService(config, store, { now = () => Math.floor(Date.now()/1000), e
         if (browser) await store.revoke(`login#${browser}`);
         const url = new URL('/logout', config.loginOrigin);
         url.search = new URLSearchParams({ client_id: config.clientId, logout_uri: config.logoutUrl });
-        return redirect(url.href, [cookie(loginCookie, '', 0), cookie(sessionCookie, '', 0)]);
+        const cleared = [cookie(loginCookie, '', 0), cookie(sessionCookie, '', 0)];
+        if (event.headers?.accept === 'application/json') {
+          const response = respond(200, JSON.stringify({ logout: url.href }), cleared);
+          response.headers['content-type'] = 'application/json; charset=utf-8';
+          return response;
+        }
+        return redirect(url.href, cleared);
       }
       const identity = session && await store.read(`host#${session}`);
       return identity?.expires > time && identity.issuer === config.issuer && identity.subject
         ? respond(204) : respond(401, 'Sign-in required.');
     } catch {
       // Fail closed during storage outages. Never log provider URLs, cookie values or payloads.
-      return respond(503, 'Account service unavailable. Return to the app and try again shortly.');
+      return recover(503, 'Account service unavailable. Return to the app and check your sign-in before trying again.');
     }
   };
 }

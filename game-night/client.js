@@ -11,6 +11,46 @@ let secret, pending, busy = false;
 const createSecret = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(24))))
   .replaceAll('+','-').replaceAll('/','_');
 const status = text => { $('status').textContent = text; };
+async function checkAccount() {
+  $('sign-in').hidden = $('sign-out').hidden = $('account-retry').hidden = $('account-help').hidden = true;
+  const output = $('account-status');
+  output.textContent = 'Checking your sign-in…';
+  try {
+    const response = await fetch('/auth/session', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (response.status === 204) {
+      output.textContent = 'Signed in as a host.';
+      $('sign-out').hidden = false;
+    } else if (response.status === 401) {
+      output.textContent = 'Not signed in.';
+      $('sign-in').hidden = $('account-help').hidden = false;
+    } else throw new Error('Unknown account state');
+  } catch {
+    output.textContent = 'Could not check your sign-in. You can try again.';
+    $('account-retry').hidden = false;
+  }
+}
+if ($('host-account').dataset.enabled === 'true') {
+  $('preview-description').textContent = 'This candidate tests host accounts and private rooms. Games aren’t available yet. Rooms expire after 24 hours.';
+  $('host-account').hidden = false;
+  $('account-retry').addEventListener('click', checkAccount);
+  $('sign-out').addEventListener('click', async () => {
+    $('sign-out').hidden = true;
+    $('account-status').textContent = 'Signing out…';
+    try {
+      const response = await fetch('/auth/logout', { method: 'POST', headers: { accept: 'application/json' },
+        cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(8000) });
+      if (!response.ok) throw new Error('Sign-out failed');
+      const target = new URL((await response.json()).logout);
+      if (target.protocol !== 'https:' || target.username || target.password || target.pathname !== '/logout') throw new Error('Invalid logout destination');
+      location.replace(target.href);
+    } catch {
+      $('account-status').textContent = 'Could not confirm sign-out. Check your sign-in before trying again.';
+      $('account-retry').hidden = false;
+    }
+  });
+  addEventListener('pageshow', event => { if (event.persisted) checkAccount(); });
+  checkAccount();
+}
 const storage = id => 'signal-stack:seat:' + id;
 function restore(id) { try { return localStorage.getItem(storage(id)); } catch { return null; } }
 async function api(action, payload) {

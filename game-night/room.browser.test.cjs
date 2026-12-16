@@ -99,3 +99,48 @@ test('transient failure on reload retains the seat and reconnects to it', async 
   assert.equal(await page.locator('#players li').count(), 1);
   assert.equal(page.url(), oldRoom);
 });
+
+test('candidate account controls recover from an outage and sign out with a same-origin POST', async t => {
+  let sessionStatus = 503;
+  let logoutOrigin;
+  const server = createServer((req, res) => {
+    if (req.url === '/auth/session') return res.writeHead(sessionStatus).end();
+    if (req.url === '/auth/login') {
+      sessionStatus = 204; // Models a completed managed flow; no live provider.
+      return res.writeHead(303, { location: '/' }).end();
+    }
+    if (req.url === '/auth/logout' && req.method === 'POST') {
+      logoutOrigin = req.headers.origin;
+      if (logoutOrigin !== origin || req.headers.accept !== 'application/json') return res.writeHead(403).end();
+      sessionStatus = 401;
+      return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ logout: 'https://login.example/logout' }));
+    }
+    const asset = assets.get(req.url);
+    if (!asset) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': asset[0], 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'" });
+    res.end(readFileSync(`${__dirname}/${asset[1]}`, 'utf8').replace('data-enabled="false"', 'data-enabled="true"'));
+  });
+  server.listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || '/usr/bin/chromium-headless-shell' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  page.setDefaultTimeout(5000);
+  await page.route('https://login.example/logout', route => route.fulfill({ status: 200, contentType: 'text/plain', body: 'Managed logout fixture' }));
+  await page.goto(origin);
+  const retry = page.getByRole('button', { name: 'Check sign-in again' });
+  await retry.waitFor();
+  sessionStatus = 401;
+  await retry.click();
+  const signIn = page.getByRole('link', { name: 'Open host sign-in' });
+  await signIn.click();
+  await page.getByText('Signed in as a host.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.getByText('Managed logout fixture').waitFor();
+  await page.goto(origin);
+  await signIn.waitFor();
+  assert.equal(logoutOrigin, origin);
+});
