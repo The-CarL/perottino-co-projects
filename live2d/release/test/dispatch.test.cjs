@@ -241,7 +241,7 @@ test('GET state rejects a present mismatched Origin', async () => {
   }
 });
 
-test('writes reject missing or non-JSON media types, empty bodies, and malformed base64 envelopes', async () => {
+test('empty same-origin joins pass through; other writes require a JSON body', async () => {
   const fixture = setup();
   for (const path of writes) {
     for (const type of [undefined, 'text/plain', 'application/jsonp']) {
@@ -251,7 +251,12 @@ test('writes reject missing or non-JSON media types, empty bodies, and malformed
       await reject(fixture, event, { reason: `Content-Type ${type ?? 'missing'}` });
     }
   }
-  await reject(fixture, eventFor('POST', writes[0], { body: '' }), { reason: 'empty body' });
+  for (const body of [undefined, '']) {
+    const event = eventFor('POST', writes[0], { body, headers: { origin } });
+    assert.equal((await forward(fixture, event, 'play')).statusCode, 200);
+    await reject(fixture, { ...event, headers: {} }, { status: 403, reason: 'missing Origin on empty join' });
+  }
+  await reject(fixture, eventFor('POST', writes[1], { body: '' }), { reason: 'empty input body' });
   await reject(fixture, eventFor('POST', writes[1], { body: 'not base64!', isBase64Encoded: true }),
     { reason: 'invalid base64 body' });
 });

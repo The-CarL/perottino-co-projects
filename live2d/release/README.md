@@ -1,16 +1,20 @@
 # Lantern Relay release integration
 
-This directory contains a Lambda Function URL v2 dispatcher and a loopback
-transport fixture. It is not a standalone build or a deployed release. The
+This directory contains a Lambda Function URL v2 dispatcher, the shared-world
+composition, and a loopback transport fixture. It is not a standalone build or a deployed release. The
 existing `../preview` remains the separate, solo preview.
 
 ```sh
-node --test live2d/release/test/*.test.cjs live2d/preview/test/*.test.mjs
+node --test live2d/release/test/*.test.cjs live2d/world/test/*.test.cjs live2d/preview/test/*.test.mjs
 ```
 
 Wire an exact-match asset handler and the authoritative world handler into
-`createHandler({ canonicalOrigin, assets, play })`. Both receive the original
-v2 event and return a Lambda response envelope. The dispatcher forwards
+`createHandler({ canonicalOrigin, assets, play })`. `guest-app.cjs` wires the
+real world handler to this dispatcher. Use `createDeployedGuestApplication({ assets })`
+with the exact client asset handler, canonical HTTPS origin and DynamoDB
+settings from [the world storage spec](../world/storage.md). The deployed
+entry point does not fall back to memory. Delegates receive the original v2
+event and return a Lambda response envelope. The dispatcher forwards
 `GET /api/play/state` and `POST /api/play/join|input` only, rejects writes from
 other origins before world mutation, enforces a 2 KiB JSON write envelope, and
 applies no-store to every response. The world handler still owns request

@@ -40,6 +40,10 @@ function requestHeader(headers, name) {
 }
 
 function writeEnvelopeError(event) {
+  // A join may be an empty POST. Origin is checked before this function.
+  if (event.rawPath === '/api/play/join' && (event.body == null || event.body === '')) {
+    return null;
+  }
   if (!JSON_TYPE.test(requestHeader(event.headers, 'content-type') || '')) {
     return [415, 'unsupported_media_type'];
   }
