@@ -30,12 +30,19 @@ const store = {
   },
 };
 const run = service(store);
+const runAuth = process.env.CUSTOMER_AUTH ? (() => {
+  const { readAuthConfig } = loadAuth('./auth-flow.cjs');
+  const { authService } = loadAuth('./auth-session.cjs');
+  const { authStore } = loadAuth('./auth-store.cjs');
+  return authService(readAuthConfig(JSON.parse(process.env.CUSTOMER_AUTH)), authStore(db, process.env.TABLE, store.admit));
+})() : null;
 const headers = { 'cache-control':'no-store', 'x-content-type-options':'nosniff', 'referrer-policy':'no-referrer',
   'content-security-policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" };
 const reply = (statusCode, type, body) => ({ statusCode, headers: {...headers, 'content-type':type+'; charset=utf-8'}, body });
 const json = (status, data) => reply(status,'application/json',JSON.stringify(data));
 exports.handler = async e => {
   const method = e.requestContext?.http?.method;
+  if (runAuth && e.rawPath?.startsWith('/auth/')) return runAuth(e);
   const asset = Object.hasOwn(assets,e.rawPath) && assets[e.rawPath];
   if (asset && (method === 'GET' || method === 'HEAD')) return reply(200,asset[0],method === 'HEAD' ? '' : asset[1]);
   if (e.rawPath === '/health' && method === 'GET') return json(200,{ build: process.env.BUILD, slice:'private-room' });

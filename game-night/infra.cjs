@@ -4,7 +4,26 @@ const read = path => fs.readFileSync(path,'utf8');
 const assets = {'/':['text/html',read('index.html')],'/style.css':['text/css',read('style.css')],'/client.js':['text/javascript',read('client.js')]};
 const model = read('room.cjs').replace(/^module\.exports.*$/m,'');
 const edge = read('edge.cjs').replace(/^'use strict';\n/,'');
-const code = model + '\nconst assets = '+JSON.stringify(assets)+';\n'+edge;
+const modules = ['auth-flow.cjs', 'auth-token.cjs', 'auth-session.cjs', 'auth-store.cjs']
+  .map(name => `${JSON.stringify('./'+name)}: (module, require) => {\n${read(name)}\n}`).join(',\n');
+const code = model + '\nconst assets = '+JSON.stringify(assets)+';\n' + `
+const authModules = {${modules}};
+const authCache = new Map();
+function loadAuth(name) {
+  if (!Object.hasOwn(authModules, name)) return require(name);
+  if (!authCache.has(name)) {
+    const module = { exports: {} };
+    authModules[name](module, loadAuth);
+    authCache.set(name, module.exports);
+  }
+  return authCache.get(name);
+}
+` + edge;
+// Opt in explicitly; do not turn on candidate routes for the existing preview.
+const customerAuth = process.env.DEPLOY_HOST_AUTH === 'true' ? process.env.PEROTTINO_PROJECT_CUSTOMER_AUTH : null;
+if (process.env.DEPLOY_HOST_AUTH === 'true') {
+  require('./auth-flow.cjs').readAuthConfig(JSON.parse(customerAuth));
+}
 const base = JSON.parse(process.env.PEROTTINO_PROJECT_AWS_TAGS || '{}');
 const source = process.env.BUILD;
 const run = process.env.DEPLOY_RUN;
@@ -27,7 +46,7 @@ const template = { AWSTemplateFormatVersion:'2010-09-09', Description:'Signal St
       TimeToLiveSpecification:{AttributeName:'expires',Enabled:true}, Tags:tags }),
     Logs:resource('AWS::Logs::LogGroup',{LogGroupName:{'Fn::Sub':'/aws/lambda/${FunctionName}'},RetentionInDays:7,Tags:tags}),
     App:resource('AWS::Lambda::Function',{FunctionName:fn,Runtime:'nodejs22.x',Handler:'index.handler',Role:ref('RoleArn'),
-      Timeout:6, MemorySize:128, Code:{ZipFile:code}, Environment:{Variables:{TABLE:ref('Rooms'),BUILD:source}}, Tags:tags}, {DependsOn:'Logs'}),
+      Timeout:6, MemorySize:128, Code:{ZipFile:code}, Environment:{Variables:{TABLE:ref('Rooms'),BUILD:source,...(customerAuth ? {CUSTOMER_AUTH: customerAuth} : {})}}, Tags:tags}, {DependsOn:'Logs'}),
     Origin:resource('AWS::Lambda::Url',{AuthType:'NONE',TargetFunctionArn:attr('App','Arn')}),
     UrlPermission:resource('AWS::Lambda::Permission',{FunctionName:ref('App'),Principal:'*',Action:'lambda:InvokeFunctionUrl',FunctionUrlAuthType:'NONE'},{DependsOn:'Origin'}),
     ViaUrlPermission:resource('AWS::Lambda::Permission',{FunctionName:ref('App'),Principal:'*',Action:'lambda:InvokeFunction',InvokedViaFunctionUrl:true},{DependsOn:'Origin'})
