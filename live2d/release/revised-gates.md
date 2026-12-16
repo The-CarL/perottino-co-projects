@@ -22,3 +22,24 @@ world state and UI feedback must follow the selected direction. The local
 release transport browser fixture validates the original guest protocol and
 failure handling only. It is not an art, controls, cloud, DynamoDB or
 customer-path result.
+
+### Solo baseline controls diagnostic
+
+Reproduce from the repo root: confirm `git diff --exit-code
+1c4d3912b83c5e510eceab13e3861d5e5f21d1e4 -- live2d/preview`, start
+`node live2d/preview/local.mjs`, then run
+`node live2d/release/test/solo-baseline.mjs`. It uses exact-source preview
+assets over loopback rather than testing the hosted edge. In the 11:10 UTC
+2026-12-16 run:
+
+| Input and viewport | Observed |
+|---|---|
+| Keyboard 1280×820, fresh body focus | Arrow keys moved immediately, releasing produced 0 scene units of drift over two frames, and reversing after pickup completed the first +1 bank. |
+| Emulated portrait touch 412×839 | West label center was 34 CSS px below the spark center. A center-label tap moved without picking up; tapping spark art then home completed +1. |
+| Emulated portrait touch 360×640 | West label center was 31 CSS px below the spark center. Same label miss, successful artwork tap and +1 bank. |
+
+Use the same comparison record for baseline and each study: build, viewport,
+input, first meaningful action, first completed loop, repeat action,
+unintended motion or missed affordance, and visible outcome. Scripted
+controls diagnostics can establish a repeatable defect; they do not
+establish cold discoverability, desire to repeat, or device performance.
