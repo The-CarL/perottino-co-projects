@@ -1,0 +1,26 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Lantern Relay private account session, profile, and deposit ledger table. No public endpoints.",
+  "Parameters": {
+    "AccountTableName": { "Type": "String", "AllowedPattern": "[a-z0-9_-]{3,255}" }
+  },
+  "Resources": {
+    "AccountTable": {
+      "Type": "AWS::DynamoDB::Table",
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain",
+      "Properties": {
+        "TableName": { "Ref": "AccountTableName" },
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [{ "AttributeName": "pk", "AttributeType": "S" }],
+        "KeySchema": [{ "AttributeName": "pk", "KeyType": "HASH" }],
+        "TimeToLiveSpecification": { "AttributeName": "ttl", "Enabled": true },
+        "DeletionProtectionEnabled": true
+      }
+    }
+  },
+  "Outputs": {
+    "TableName": { "Value": { "Ref": "AccountTable" } },
+    "TableArn": { "Value": { "Fn::GetAtt": ["AccountTable", "Arn"] } }
+  }
+}
