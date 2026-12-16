@@ -11,6 +11,7 @@ import { template as previewTemplate } from '../../preview/build.mjs';
 
 const origin = 'https://game.example.test';
 const build = 'a'.repeat(40);
+const publicFiles = ['index.html', 'style.css', 'client.mjs', 'input.mjs', 'scene.mjs', 'transport.mjs'];
 const event = (rawPath, method = 'GET', extra) => ({
   version: '2.0', rawPath, headers: {},
   requestContext: { http: { method } }, ...extra,
@@ -19,7 +20,7 @@ const event = (rawPath, method = 'GET', extra) => ({
 test('guest origin preserves mapped URL identity and the invoke restrictions of the preview', t => {
   const assetDir = mkdtempSync(join(tmpdir(), 'lantern-template-'));
   t.after(() => rmSync(assetDir, { recursive: true, force: true }));
-  for (const name of ['index.html', 'style.css', 'game.js']) writeFileSync(join(assetDir, name), name);
+  for (const name of publicFiles) writeFileSync(join(assetDir, name), name);
   const common = { build, name: 'owned-game', role: 'arn:aws:iam::000000000000:role/owned-runtime',
     tags: { 'factory:project-id': 'test' } };
   const preview = previewTemplate(common);
@@ -41,7 +42,7 @@ test('guest origin preserves mapped URL identity and the invoke restrictions of 
 test('single-file guest artifact serves the exact build and wires the real world to DynamoDB', async t => {
   const assetDir = mkdtempSync(join(tmpdir(), 'lantern-bundle-'));
   t.after(() => rmSync(assetDir, { recursive: true, force: true }));
-  for (const name of ['index.html', 'style.css', 'game.js', 'local-only.txt']) {
+  for (const name of [...publicFiles, 'game.js', 'local-only.txt']) {
     writeFileSync(join(assetDir, name), `fixture:${name}`);
   }
   const artifact = bundleGuest({ build, assetDir });
@@ -80,14 +81,16 @@ test('single-file guest artifact serves the exact build and wires the real world
   });
   const { handler } = exports;
   assert.deepEqual(JSON.parse((await handler(event('/healthz'))).body), { status: 'ok', mode: 'shared-guest', build });
-  for (const [path, name] of [['/', 'index.html'], ['/style.css', 'style.css'], ['/game.js', 'game.js']]) {
+  for (const name of publicFiles) {
+    const path = name === 'index.html' ? '/' : `/${name}`;
     const response = await handler(event(path));
     assert.equal(response.body, `fixture:${name}`);
+    if (name.endsWith('.mjs')) assert.equal(response.headers['content-type'], 'text/javascript; charset=utf-8');
     assert.equal(response.headers['cache-control'], 'private, no-store');
     assert.equal(response.headers['x-game-build'], build);
     assert.equal((await handler(event(path, 'HEAD'))).body, '');
   }
-  for (const path of ['/account', '/auth/callback', '/local-only.txt']) {
+  for (const path of ['/account', '/auth/callback', '/game.js', '/local-only.txt']) {
     assert.equal((await handler(event(path))).statusCode, 404);
   }
   assert.equal((await handler(event('/api/play/join', 'POST'))).statusCode, 403);

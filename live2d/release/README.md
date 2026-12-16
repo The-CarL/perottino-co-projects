@@ -26,13 +26,32 @@ and authorization handlers are deliberately not exposed in this dispatcher.
 
 ## Packaging and rollout
 
-Prepare the integrated shared-client `index.html`, `style.css`, and `game.js`
-from the same verified Git revision as the backend. Run
+Use the same reviewed Git revision for the shared-client assets and backend.
+`bundle.mjs` allowlists `index.html`, `style.css`, and the `client`, `input`,
+`scene`, and `transport` `.mjs` modules. Update the map explicitly if the
+selected design changes its public files. Run
 `node live2d/release/bundle.mjs <full-sha> <shared-client-asset-dir> <new-output.cjs>`
-to reproduce the inline entry point. It includes only the three reviewed public
-files, the explicit guest/server module graph, and no account code. It uses the
+to reproduce the inline entry point. It includes only the reviewed public
+files, the exact guest/server module graph, and no account code. It uses the
 Lambda runtime's DynamoDB SDK. `/healthz` identifies the code build only;
 successful joins and state operations establish actual storage readiness.
+
+Use the S3-backed code path when the inline CloudFormation template exceeds
+51,200 bytes. `node live2d/release/zip-guest.mjs <full-sha>
+<shared-client-asset-dir> <new-output.zip>` produces a reproducible archive
+containing one `index.js` entry and prints its SHA-256 digest. It requires
+Python 3, makes no network calls, and does not upload or deploy. Before an
+authorized upload, verify a release-owned bucket in the reserved bucket
+namespace and the Lambda's Region. Require full ownership/provenance tags,
+versioning, encryption, all public-access blocks, and no broader public or
+cross-account access. Use `lantern-relay/guest/<full-sha>.zip` and verify the
+exact returned object version and stored checksum (or hash of readback).
+Pass `s3Artifact: { bucket, key, version }` and the configured `bucketPrefix`
+to `guestOriginTemplate` instead of `assetDir`. The object version is the
+deployment pin; use neither `latest` nor an unversioned object. Do not grant
+runtime S3 reads merely to fetch the Lambda deployment package. Verify
+deployment permissions independently. Retain the pinned version needed for
+rollback; remove only verified unreferenced project artifacts.
 
 `guest-table.json` defines the separate protected on-demand world table. Supply
 the exact project-scoped table name and all ownership and provenance tags at
@@ -43,7 +62,7 @@ policy from [the storage spec](../world/storage.md) before enabling traffic.
 `guestOriginTemplate` in `guest-origin.mjs` preserves the preview stack's URL
 target and invoke permissions. It needs the scoped table, verified execution
 role, canonical HTTPS origin, complete resource tags, exact build, and matching
-shared-client files. Review the actual stack change set (or equivalent template
+shared-client files or a pinned ZIP. Review the actual stack change set (or equivalent template
 and resource diff if IAM restricts the provider's change-set operation);
 do not replace the mapped function, URL, DNS record, or distribution. Retrieving
 and verifying the previous preview stack template, configuration and exact build

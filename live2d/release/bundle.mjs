@@ -20,7 +20,8 @@ const graph = {
 const publicAssets = [
   ['/', 'text/html; charset=utf-8', 'index.html'],
   ['/style.css', 'text/css; charset=utf-8', 'style.css'],
-  ['/game.js', 'text/javascript; charset=utf-8', 'game.js'],
+  ...['client', 'input', 'scene', 'transport'].map(name =>
+    [`/${name}.mjs`, 'text/javascript; charset=utf-8', `${name}.mjs`]),
 ];
 
 export function bundleGuest({ build, assetDir }) {
