@@ -4,12 +4,18 @@ const { randomBytes } = require('node:crypto');
 const { service } = require('./room.cjs');
 const key = () => randomBytes(24).toString('base64url');
 function fixture() {
-  const rooms = new Map(); let now = 1000;
+  const rooms = new Map(); let now = 1000, failCommit = false;
   const store = {
     admit: async () => true, get: async id => structuredClone(rooms.get(id)),
+    complete: async (room, rev, history, historyRev) => {
+      if (rooms.get(room.id)?.rev !== rev || rooms.get(history.id)?.rev !== historyRev) return false;
+      rooms.set(room.id, structuredClone(room)); rooms.set(history.id, structuredClone(history));
+      if (failCommit) { failCommit = false; throw new Error('Response lost after commit'); }
+      return true;
+    },
     put: async (room, rev) => { if (rooms.get(room.id)?.rev !== rev) return false; rooms.set(room.id,structuredClone(room)); return true; },
   };
-  return { rooms, advance: d => { now += d; }, run: service(store, () => now),
+  return { rooms, loseCommitResponse: () => { failCommit = true; }, advance: d => { now += d; }, run: service(store, () => now),
     candidate: service(store, () => now, { requireHost: true }) };
 }
 test('private room, invite-only join, original seat recovery and redaction', async () => {
@@ -105,4 +111,96 @@ test('only the owning account can discover and resume active rooms without a sea
   advance(86400);
   a.deepEqual((await candidate('host-rooms', {}, hostA)).data, { rooms: [] });
   a.equal((await candidate('state', { roomId, asHost: true }, hostA)).status, 404);
+});
+
+const hostA = async () => ({ issuer: 'fixture:pool', subject: 'host-a' });
+const hostB = async () => ({ issuer: 'fixture:pool', subject: 'host-b' });
+async function game(candidate, guests = 2) {
+  const { data: host } = await candidate('create', { name: 'Host', secret: key() }, hostA);
+  const { roomId, invite } = host;
+  const join = (secret = key(), name = 'Guest') => candidate('join', { roomId, invite, name, secret });
+  const hostAction = (op, more, identity = hostA) => candidate(op, { roomId, asHost: true, ...more }, identity);
+  const players = [hostAction];
+  for (let i = 0; i < guests; i++) {
+    const secret = key();
+    a.equal((await join(secret, `Guest ${i}`)).status, 200);
+    players.push((op, more) => candidate(op, { roomId, secret, ...more }));
+  }
+  return { host, join, hostAction, players };
+}
+const lobby = { phase: 'LOBBY', roundId: null };
+async function submitClues(players, roundId) {
+  const positions = await Promise.all(players.map(async p => (await p('state')).data.round.position));
+  const clues = await Promise.all(players.map((p, i) => p('clue', { phase: 'CLUE', roundId, text: `Clue ${positions[i]}` })));
+  a.ok(clues.every(r => r.status === 200));
+  const round = (await players[0]('state')).data.round;
+  a.equal(round.phase, 'ORDER');
+  a.equal(round.position, undefined);
+  a.ok(round.clues.every(clue => Object.keys(clue).every(k => ['text','id'].includes(k))));
+  return round.clues.slice().sort((x, y) => x.text.localeCompare(y.text)).map(clue => clue.id);
+}
+test('server locks seats, keeps ranks private, scores 5/9, and atomically saves owner-only durable history', async () => {
+  const { candidate, loseCommitResponse, advance } = fixture();
+  const { host, join, hostAction, players } = await game(candidate);
+  a.equal((await players[1]('start', lobby)).status, 403);
+  a.equal((await hostAction('start', lobby, hostB)).status, 404);
+  const { round } = (await hostAction('start', lobby)).data;
+  a.equal(round.phase, 'CLUE');
+  a.equal(round.clues, undefined);
+  a.deepEqual((await join()).data, { waiting: true });
+  const phase = { phase: 'ORDER', roundId: round.id };
+  const [x, y, z] = await submitClues(players, round.id);
+  a.equal((await players[0]('ballot', { ...phase, order: [x, x, z] })).status, 400);
+  a.equal((await players[0]('ballot', { ...phase, order: [x, y, z] })).status, 200);
+  a.equal((await hostAction('reveal', phase)).status, 409);
+  a.equal((await players[0]('ballot', { ...phase, order: [z,y,x] })).status, 409);
+  a.equal((await players[1]('ballot', { ...phase, order: [x,z,y] })).status, 200);
+  loseCommitResponse();
+  await a.rejects(players[2]('ballot', { ...phase, order: [z,y,x] }), /Response lost/);
+  a.equal((await players[2]('ballot', { ...phase, order: [z,y,x] })).status, 409);
+  const { round: revealed } = (await players[2]('state')).data;
+  a.equal(revealed.phase, 'REVEAL');
+  a.deepEqual([revealed.result.correct, revealed.result.total, revealed.result.percent], [5, 9, 56]);
+  a.deepEqual(revealed.answer.map(clue => clue.id), [x,y,z]);
+  a.equal((await candidate('host-history', { roomId: host.roomId })).status, 401);
+  a.deepEqual((await candidate('host-history', { roomId: host.roomId, owner: await hostA() }, hostB)).data, { rounds: [] });
+  advance(86400);
+  a.equal((await hostAction('state')).status, 404);
+  a.deepEqual((await candidate('host-history', {}, hostA)).data, { rounds: [revealed.result] });
+});
+test('strict-majority early reveal excludes missing ballots, replay resets, and explicit no-score is neutral', async () => {
+  const { candidate } = fixture();
+  const { join, hostAction, players } = await game(candidate, 3);
+  const { round: first } = (await hostAction('start', lobby)).data;
+  const order = await submitClues(players, first.id);
+  const phase = { phase: 'ORDER', roundId: first.id };
+  await Promise.all(players.slice(0, 2).map(p => p('ballot', { ...phase, order })));
+  a.equal((await hostAction('reveal', phase)).status, 409);
+  a.equal((await players[2]('ballot', { ...phase, order })).status, 200);
+  const { round: reveal } = (await hostAction('reveal', phase)).data;
+  a.deepEqual([reveal.result.ballots, reveal.result.total, reveal.result.percent], [3,18,100]);
+  a.equal((await players[3]('ballot', { ...phase, order })).status, 409);
+  const { data: replay } = await hostAction('replay', { phase: 'REVEAL', roundId: first.id });
+  a.equal(replay.seats.length, 4);
+  a.equal((await hostAction('start', lobby)).status, 409);
+  a.equal((await join()).status, 200);
+  const { round: next } = (await hostAction('start', { ...lobby, roundId: first.id })).data;
+  a.notEqual(next.id, first.id);
+  a.notEqual(next.prompt, first.prompt);
+  a.equal(next.clueCount, 0);
+  a.equal((await players[1]('clue', { phase: 'CLUE', roundId: first.id, text: 'Old' })).status, 409);
+  const { round: ended } = (await hostAction('end', { phase: 'CLUE', roundId: next.id })).data;
+  a.equal(ended.result.percent, null);
+  a.equal(ended.phase, 'ENDED_WITHOUT_SCORE');
+  a.equal(ended.answer, undefined);
+  a.equal((await candidate('host-history', {}, hostA)).data.rounds.length, 2);
+});
+test('simultaneous completions for the same account do not erase each other', async () => {
+  const { candidate } = fixture();
+  const games = await Promise.all([game(candidate), game(candidate)]);
+  const rounds = await Promise.all(games.map(async g => (await g.hostAction('start', lobby)).data.round));
+  const ended = await Promise.all(games.map((g, i) => g.hostAction('end', { phase: 'CLUE', roundId: rounds[i].id })));
+  a.ok(ended.every(r => r.status === 200));
+  const history = (await candidate('host-history', {}, hostA)).data.rounds;
+  a.deepEqual(new Set(history.map(r => r.roundId)), new Set(rounds.map(r => r.id)));
 });

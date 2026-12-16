@@ -1,9 +1,13 @@
 'use strict';
-const { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand } = require('@aws-sdk/client-dynamodb');
+const { DynamoDBClient, GetItemCommand, PutItemCommand, UpdateItemCommand, TransactWriteItemsCommand } = require('@aws-sdk/client-dynamodb');
 const db = new DynamoDBClient({ maxAttempts: 2 });
 const base = () => ({ TableName: process.env.TABLE });
 const key = id => ({ pk: { S: id } });
 const conditional = e => e.name === 'ConditionalCheckFailedException';
+const putParams = (room, rev) => ({ ...base(), Item: { ...key(room.id), room: { S: JSON.stringify(room) },
+  revision: { N: String(room.rev) }, ...(room.expires == null ? {} : { expires: { N: String(room.expires) } }) },
+  ...(rev == null ? { ConditionExpression: 'attribute_not_exists(pk)' } :
+    { ConditionExpression: 'revision = :rev', ExpressionAttributeValues: { ':rev': { N: String(rev) } } }) });
 const store = {
   async get(id) {
     const { Item } = await db.send(new GetItemCommand({ ...base(), Key: key(id), ConsistentRead: true }));
@@ -11,12 +15,22 @@ const store = {
   },
   async put(room, rev) {
     try {
-      await db.send(new PutItemCommand({ ...base(), Item: { ...key(room.id), room: { S: JSON.stringify(room) },
-        revision: { N: String(room.rev) }, expires: { N: String(room.expires) } },
-        ...(rev == null ? { ConditionExpression: 'attribute_not_exists(pk)' } :
-          { ConditionExpression: 'revision = :rev', ExpressionAttributeValues: { ':rev': { N: String(rev) } } }) }));
+      await db.send(new PutItemCommand(putParams(room, rev)));
       return true;
     } catch (e) { if (conditional(e)) return false; throw e; }
+  },
+  async complete(room, roomRev, history, historyRev) {
+    try {
+      await db.send(new TransactWriteItemsCommand({ TransactItems: [
+        { Put: putParams(room, roomRev) }, { Put: putParams(history, historyRev) },
+      ] }));
+      return true;
+    } catch (e) {
+      const codes = e.CancellationReasons?.map(reason => reason.Code).filter(code => code && code !== 'None');
+      if (e.name === 'TransactionCanceledException' && codes?.length &&
+        codes.every(code => ['ConditionalCheckFailed', 'TransactionConflict'].includes(code))) return false;
+      throw e;
+    }
   },
   async admit(op, time, limit) {
     const bucket = Math.floor(time/60);
@@ -52,9 +66,9 @@ exports.handler = async e => {
     return reply(200,asset[0],method === 'HEAD' ? '' : body);
   }
   if (e.rawPath === '/health' && method === 'GET') return json(200,{ build: process.env.BUILD, slice:'private-room' });
-  const match = /^\/api\/(create|join|state|host-rooms)$/.exec(e.rawPath);
+  const match = /^\/api\/(create|join|state|host-rooms|host-history|start|clue|ballot|reveal|end|replay)$/.exec(e.rawPath);
   if (!match) return json(404,{error:'Not found.'});
-  if (match[1] === 'host-rooms' && !runAuth) return json(404,{error:'Not found.'});
+  if (!runAuth && !['create', 'join', 'state'].includes(match[1])) return json(404,{error:'Not found.'});
   if (method !== 'POST') return json(405,{error:'POST required.'});
   if (authConfig && e.headers?.origin !== authConfig.appOrigin) return json(403,{error:'Use the game site to access rooms.'});
   if (!e.headers?.['content-type']?.match(/^application\/json(?:\s*;|$)/i)) return json(415,{error:'JSON required.'});

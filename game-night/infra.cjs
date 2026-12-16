@@ -3,9 +3,9 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const read = path => fs.readFileSync(path,'utf8');
 const assets = {'/':['text/html',read('index.html')],'/style.css':['text/css',read('style.css')],'/client.js':['text/javascript',read('client.js')]};
-const model = read('room.cjs').replace(/^module\.exports.*$/m,'');
+const model = read('room.cjs').replace(/^module\.exports.*$/m,'').replaceAll("require('./round.cjs')", "loadAuth('./round.cjs')");
 const edge = read('edge.cjs').replace(/^'use strict';\n/,'');
-const modules = ['auth-flow.cjs', 'auth-token.cjs', 'auth-session.cjs', 'auth-store.cjs']
+const modules = ['round.cjs', 'auth-flow.cjs', 'auth-token.cjs', 'auth-session.cjs', 'auth-store.cjs']
   .map(name => `${JSON.stringify('./'+name)}: (module, require) => {\n${read(name)}\n}`).join(',\n');
 const code = model + '\nconst assets = '+JSON.stringify(assets)+';\n' + `
 const authModules = {${modules}};
