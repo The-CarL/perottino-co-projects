@@ -7,6 +7,7 @@ export const sessionCookie = '__Host-lantern-account';
 export const flowCookie = '__Host-lantern-oauth';
 export const appearances = Object.freeze(['amber', 'mint', 'violet']);
 const flowLifetime = 10 * 60 * 1000;
+const guestReturnGrace = 60 * 1000;
 const maxSessionLifetime = 60 * 60 * 1000;
 const routeMethods = Object.freeze({
   '/account': ['GET', 'POST'], '/api/account/me': ['GET', 'PATCH'],
@@ -21,7 +22,7 @@ const makeSecret = () => randomBytes(32).toString('base64url');
 const hashKey = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
 const isSecret = value => typeof value === 'string' && oauthSecretPattern.test(value);
 
-function cookieValue(request, name) {
+function cookieMatch(request, name) {
   let match;
   for (const entry of splitCookieHeader(request.headers.get('cookie') ?? '')) {
     const eq = entry.indexOf('=');
@@ -31,6 +32,11 @@ function cookieValue(request, name) {
     if (eq < 0 || match !== undefined) throw new InvalidCookieEnvelope('ambiguous_account_cookie');
     match = entry.slice(eq + 1);
   }
+  return match ?? null;
+}
+
+function cookieValue(request, name) {
+  const match = cookieMatch(request, name);
   return isSecret(match) ? match : null;
 }
 
@@ -111,7 +117,11 @@ async function parseCosmetics(request, isForm) {
   return validCosmetics(displayName, data.appearance) ? { displayName, appearance: data.appearance } : null;
 }
 
-export function createAccountService({ config, provider, store, clock = Date.now }) {
+export function createAccountService({ config, provider, store, clock = Date.now, holdGuestForAccount }) {
+  if (holdGuestForAccount !== undefined && typeof holdGuestForAccount !== 'function') {
+    throw new TypeError('invalid_guest_return_hook');
+  }
+
   function ownerKey(principal) {
     if (principal?.issuer !== config.issuer || typeof principal.subject !== 'string' || !subjectPattern.test(principal.subject)) {
       throw new Error('invalid_verified_principal');
@@ -127,6 +137,26 @@ export function createAccountService({ config, provider, store, clock = Date.now
     if (!session || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= clock() ||
         session.issuer !== config.issuer || typeof session.subject !== 'string' || !subjectPattern.test(session.subject)) return null;
     return { issuer: session.issuer, subject: session.subject };
+  }
+
+  async function prepareVerifiedBank(request, { depositId, amount }) {
+    // Only the trusted ingress may construct a canonical request. Never use
+    // an origin failure or an unrecognized presented session to bank as guest.
+    const invalid = () => new Error('bank_identity_unavailable');
+    if (new URL(request.url).origin !== config.origin) throw invalid();
+    const token = cookieMatch(request, sessionCookie);
+    if (token === null) return null;
+    if (!isSecret(token)) throw invalid();
+    const sessionKey = hashKey(token);
+    const session = await store.getSession(sessionKey);
+    const now = clock();
+    if (!session || !Number.isSafeInteger(now) || !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now ||
+        session.issuer !== config.issuer || typeof session.subject !== 'string' || !subjectPattern.test(session.subject)) {
+      throw invalid();
+    }
+    const { issuer, subject, expiresAt } = session;
+    return [...buildDepositTransactionItems({ depositId, issuer, subject, amount }),
+      store.buildSessionCondition({ sessionKey, issuer, subject, expiresAt, now })];
   }
 
   async function readPublicAppearance(principal) {
@@ -156,10 +186,28 @@ export function createAccountService({ config, provider, store, clock = Date.now
     });
   }
 
-  async function begin(mode) {
+  async function begin(mode, request) {
+    // Ambiguous account cookies must not start a flow or reserve a guest.
+    cookieValue(request, sessionCookie);
+    cookieValue(request, flowCookie);
     const cookieSecret = makeSecret();
     const flow = { state: makeSecret(), nonce: makeSecret(), verifier: makeSecret(), expiresAt: clock() + flowLifetime };
     const url = provider.authorizationUrl(mode, flow);
+    if (holdGuestForAccount) {
+      let result;
+      try {
+        result = await holdGuestForAccount({
+          cookieHeader: request.headers.get('cookie') ?? '',
+          until: flow.expiresAt + guestReturnGrace,
+        });
+      } catch {
+        // A guest hold may have landed; the world owns its bounded retry
+        // behavior. Do not issue a provider redirect on an uncertain outcome.
+      }
+      if (result !== 'held' && result !== 'no_active_guest') {
+        return page('unavailable', null, 'Couldn’t confirm a way back to your game. Retry here or return to the game.', 503);
+      }
+    }
     await store.putFlow(hashKey(cookieSecret, flow.state), flow);
     return redirect(url, cookie(flowCookie, cookieSecret, flowLifetime / 1000));
   }
@@ -215,7 +263,7 @@ export function createAccountService({ config, provider, store, clock = Date.now
     try {
       if (path === '/auth/callback') return await finish(request, url);
       if (path === '/auth/logout') return await logout(request);
-      if (path.startsWith('/auth/')) return await begin(path.slice('/auth/'.length));
+      if (path.startsWith('/auth/')) return await begin(path.slice('/auth/'.length), request);
       // Do not support caller-selected owners, query overrides, deposits or score mutations.
       if (api && url.search) return json(400, { error: 'invalid_request' });
       const principal = await resolveVerifiedPrincipal(request);
@@ -244,6 +292,6 @@ export function createAccountService({ config, provider, store, clock = Date.now
       return api ? json(503, { error: 'account_unavailable' }) : page('unavailable', null, null, 503);
     }
   }
-  return Object.freeze({ handle, resolveVerifiedPrincipal, readPublicAppearance,
+  return Object.freeze({ handle, resolveVerifiedPrincipal, prepareVerifiedBank, readPublicAppearance,
     buildDepositTransactionItems, recordConfirmedDeposit });
 }

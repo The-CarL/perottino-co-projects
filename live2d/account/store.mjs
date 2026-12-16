@@ -92,6 +92,22 @@ export function createDynamoAccountStore({ client, tableName }) {
     ];
   }
 
+  function buildSessionCondition({ sessionKey, issuer, subject, expiresAt, now }) {
+    if (typeof sessionKey !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(sessionKey) ||
+        typeof issuer !== 'string' || !issuer || typeof subject !== 'string' || !subject ||
+        !Number.isSafeInteger(now) || !Number.isSafeInteger(expiresAt) || expiresAt <= now) {
+      throw new Error('invalid_session_condition');
+    }
+    // DeleteItem on logout races this check on the same item. No writes
+    // in that transaction can commit if the verified session has changed.
+    return { ConditionCheck: {
+      TableName: tableName, Key: attributeValues(address('SESSION', sessionKey)),
+      ConditionExpression: '#issuer = :issuer AND #subject = :subject AND #exp = :expiresAt AND #exp > :now',
+      ExpressionAttributeNames: { '#issuer': 'issuer', '#subject': 'subject', '#exp': 'expiresAt' },
+      ExpressionAttributeValues: attributeValues({ ':issuer': issuer, ':subject': subject, ':expiresAt': expiresAt, ':now': now }),
+    } };
+  }
+
   async function recordDeposit(deposit) {
     const items = depositDocumentItems(deposit);
     const { depositId, ownerKey, amount } = deposit;
@@ -109,5 +125,5 @@ export function createDynamoAccountStore({ client, tableName }) {
   }
 
   return Object.freeze({ putFlow, takeFlow, putSession, getSession, deleteSession, getProfile, updateProfile,
-    buildDepositTransactionItems, recordDeposit });
+    buildDepositTransactionItems, buildSessionCondition, recordDeposit });
 }

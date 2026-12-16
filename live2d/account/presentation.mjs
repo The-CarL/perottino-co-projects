@@ -21,6 +21,7 @@ function renderGuest() {
     <section aria-labelledby="account-optional">
       <h2 id="account-optional">An account is optional</h2>
       <p>Verify your email to save your display name, appearance, and the light you bank while signed in. Light banked as a guest does not transfer to your account.</p>
+      <p>Return promptly after signing in. If your guest run has ended, the game will ask whether you want to rejoin.</p>
       <div class="actions">
         <form method="post" action="/auth/signup">
           <button type="submit">Create an account</button>
