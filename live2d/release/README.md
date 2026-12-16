@@ -37,11 +37,18 @@ Lambda runtime's DynamoDB SDK. `/healthz` identifies the code build only;
 successful joins and state operations establish actual storage readiness.
 
 Use the S3-backed code path when the inline CloudFormation template exceeds
-51,200 bytes. `node live2d/release/zip-guest.mjs <full-sha>
-<shared-client-asset-dir> <new-output.zip>` produces a reproducible archive
-containing one `index.js` entry and prints its SHA-256 digest. It requires
-Python 3, makes no network calls, and does not upload or deploy. Before an
-authorized upload, verify a release-owned bucket in the reserved bucket
+51,200 bytes. From the repository root, run
+`node live2d/release/zip-guest.mjs --from-git <reviewed-full-sha> <new-output.zip>`.
+Both server modules and public assets come from that commit's Git objects,
+not the index or worktree. The archive contains one `index.js` entry and the
+builder prints its SHA-256 digest. The reviewed commit must have the allowlisted
+client files under `live2d/client/public/`. The older asset-directory invocation
+is only for local fixtures; never publish its output. For the inline path,
+generate the template from a clean checkout of the exact approved handoff
+SHA and verify the embedded build and asset bytes. Either way, confirm that
+the protected branch accepted the reviewed release content before deployment.
+The ZIP builder requires Python 3, makes no network calls, and does not
+upload or deploy. Before an authorized upload, verify a release-owned bucket in the reserved bucket
 namespace and the Lambda's Region. Require full ownership/provenance tags,
 versioning, encryption, all public-access blocks, and no broader public or
 cross-account access. Use `lantern-relay/guest/<full-sha>.zip` and verify the

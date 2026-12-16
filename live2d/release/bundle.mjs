@@ -6,16 +6,17 @@ import { gzipSync } from 'node:zlib';
 // Review the runtime graph and public file map explicitly. Don't pack test
 // fixtures, source maps, new files by glob, or the disabled account module.
 const graph = {
-  'guest-app': ['./guest-app.cjs', {
+  'guest-app': ['live2d/release/guest-app.cjs', {
     './dispatch.cjs': 'dispatch', '../world/api.cjs': 'api', '../world/dynamo.cjs': 'dynamo',
   }],
-  dispatch: ['./dispatch.cjs', {}],
-  api: ['../world/api.cjs', {
+  dispatch: ['live2d/release/dispatch.cjs', {}],
+  api: ['live2d/world/api.cjs', {
     './world.cjs': 'world', 'node:crypto': 'node:crypto', 'node:timers/promises': 'node:timers/promises',
   }],
-  world: ['../world/world.cjs', {}],
-  dynamo: ['../world/dynamo.cjs', { '@aws-sdk/client-dynamodb': '@aws-sdk/client-dynamodb' }],
+  world: ['live2d/world/world.cjs', {}],
+  dynamo: ['live2d/world/dynamo.cjs', { '@aws-sdk/client-dynamodb': '@aws-sdk/client-dynamodb' }],
 };
+const repoBase = new URL('../../', import.meta.url);
 
 const publicAssets = [
   ['/', 'text/html; charset=utf-8', 'index.html'],
@@ -24,15 +25,22 @@ const publicAssets = [
     [`/${name}.mjs`, 'text/javascript; charset=utf-8', `${name}.mjs`]),
 ];
 
-export function bundleGuest({ build, assetDir }) {
+export function bundleGuest({ build, assetDir, readPinnedFile }) {
   if (!/^[a-f0-9]{40}$/.test(build ?? '')) throw new TypeError('Expected full Git SHA');
-  if (!assetDir) throw new TypeError('Expected the shared client asset directory');
+  if (readPinnedFile !== undefined && (typeof readPinnedFile !== 'function' || assetDir !== undefined)) {
+    throw new TypeError('Expected exactly one source: pinned file reader or client asset directory');
+  }
+  if (!readPinnedFile && !assetDir) throw new TypeError('Expected the shared client asset directory');
   const defs = Object.entries(graph).map(([key, [source, deps]]) => {
-    const body = readFileSync(new URL(source, import.meta.url), 'utf8');
+    const body = readPinnedFile
+      ? readPinnedFile(source)
+      : readFileSync(new URL(source, repoBase), 'utf8');
     return `${JSON.stringify(key)}: [${JSON.stringify(deps)}, function(module, exports, require) {\n${body}\n}]`;
   });
   const assets = publicAssets.map(([path, mime, filename]) =>
-    [path, [mime, readFileSync(resolve(assetDir, filename), 'utf8')]]);
+    [path, [mime, readPinnedFile
+      ? readPinnedFile(`live2d/client/public/${filename}`)
+      : readFileSync(resolve(assetDir, filename), 'utf8')]]);
   const compressed = gzipSync(JSON.stringify(assets)).toString('base64');
   return `'use strict';
 const definitions = {${defs.join(',\n')}};
