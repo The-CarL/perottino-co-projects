@@ -8,7 +8,10 @@
 <button id="sign-out" type="button" hidden>Sign out</button>
 <button id="my-rooms" type="button" hidden>Find my active rooms</button>
 <p id="my-rooms-status" role="status"></p><ul id="my-rooms-list"></ul>
+<button id="my-history" type="button" hidden>Show my round history</button>
+<p id="history-status" role="status"></p><ol id="history-list"></ol>
 <button id="account-retry" type="button" hidden>Check sign-in again</button></section>
 <section id="entry"><h2 id="entry-title">Start a private room</h2><label for="name">Your display name</label><input id="name" maxlength="24" autocomplete="off"><button id="enter" type="button">Create room</button><a id="start" href="/" hidden>Start your own room</a></section>
-<section id="lobby" hidden><h2>Room lobby</h2><p id="seat"></p><div id="share" hidden><label for="invite">Private invite link</label><input id="invite" readonly><button id="copy" type="button">Copy invite link</button><p>Share only with people you want to join. They won’t be able to take over your seat.</p></div><h3>Players</h3><ul id="players"></ul><button id="refresh" type="button">Refresh players / reconnect</button><p>Reopen this page in the same browser to return to your seat. Clearing site data removes your seat access.</p></section>
+<section id="invite-wait" hidden><h2 tabindex="-1">Wait for the next lobby</h2><p>You can join when the room returns to the lobby.</p><button id="retry-join" type="button">Check again</button></section>
+<section id="lobby" hidden><h2 id="room-title">Room lobby</h2><p id="seat"></p><div id="share" hidden><label for="invite">Private invite link</label><input id="invite" readonly><button id="copy" type="button">Copy invite link</button><p>Share only with people you want to join. They won’t be able to take over your seat.</p></div><div id="round" hidden></div><h3>Players</h3><ul id="players"></ul><button id="refresh" type="button">Refresh room / reconnect</button><p>Reopen this page in the same browser to return to your seat. Clearing site data removes your seat access.</p></section>
 <p id="status" role="status" aria-live="polite"></p></main></body></html>
