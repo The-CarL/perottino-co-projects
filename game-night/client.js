@@ -17,7 +17,11 @@ async function api(action, payload) {
   const response = await fetch('/api/'+action, { method:'POST', headers:{'content-type':'application/json'},
     body:JSON.stringify(payload), cache:'no-store', signal:AbortSignal.timeout(8000) });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Could not contact the room. Try again.');
+  if (!response.ok) {
+    const error = new Error(data.error || 'Could not contact the room. Try again.');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 function show(data) {
@@ -33,14 +37,27 @@ function show(data) {
   $('share').hidden = !data.host;
   if (data.host) $('invite').value = location.origin+'/#'+new URLSearchParams({room:data.roomId,invite:data.invite});
 }
-async function connect(initial = false) {
+async function connect() {
   if (busy || !valid(secret)) return;
   busy = true;
   try {
     show(await api('state',{roomId,secret}));
-    if (initial) history.replaceState(null,'','/?room='+roomId);
+    history.replaceState(null,'','/?room='+roomId);
     status('Connected to your original seat.');
-  } catch(e) { status(e.message + ' Use Refresh players / reconnect to try again.'); }
+  } catch(e) {
+    if (e.status === 404) {
+      $('lobby').hidden = true;
+      $('entry').hidden = false;
+      $('entry-title').textContent = 'Room unavailable';
+      $('name').hidden = true;
+      $('entry').querySelector('label').hidden = true;
+      $('enter').hidden = true;
+      $('start').hidden = false;
+      status('This room may have expired, or this seat no longer has access. You can start a new room.');
+    } else {
+      status('Could not reconnect. Use Refresh players / reconnect to try again.');
+    }
+  }
   finally { busy = false; }
 }
 $('enter').addEventListener('click', async () => {
@@ -68,7 +85,7 @@ if (valid(roomId) && valid(secret = restore(roomId))) {
   $('entry').hidden = true;
   $('lobby').hidden = false;
   status('Reconnecting…');
-  connect(true);
+  connect();
 } else if (invited) {
   $('entry-title').textContent = 'Join a private room'; $('enter').textContent = 'Join room';
   $('start').hidden = false;
