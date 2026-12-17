@@ -36,7 +36,7 @@ export async function createService({identity,production=false,version='dev',fol
   const metrics = {joins:0,accounts:0,disconnects:0,errors:0,throttled:0,bytes:0,drops:0,shots:0,eliminations:0};
   let last = {players:[]}, draining=false, changing=false, tickMs=0, peak=0;
   const health = () => ({uptime:Math.floor(process.uptime()),humans:clients.size,bots:last.players.filter(p=>p.bot).length,
-    tickMs:+tickMs.toFixed(2),connections:sockets.clients.size,version,capacity:MAX_PLAYERS, ...metrics});
+    tickMs:+tickMs.toFixed(2),connections:sockets.clients.size,version,capacity:MAX_PLAYERS, ...metrics,renderers2d:[...clients.values()].filter(c=>c.mode==='2d').length, meanFps:Math.round([...clients.values()].reduce((n,c)=>n+(c.fps||0),0)/Math.max(1,[...clients.values()].filter(c=>c.fps).length))});
   const fail = (kind,err) => {
     metrics.errors++;
     if(metrics.errors<10 || metrics.errors%100===0) report('error',{kind,name:err?.name || 'unknown'});
@@ -134,7 +134,12 @@ export async function createService({identity,production=false,version='dev',fol
         return;
       }
       if(!clients.has(id)) return ws.close(1008);
-      if(packet.type==='ping' && Number.isFinite(packet.at)) return send(ws,{type:'pong',at:packet.at});
+      if(packet.type==='ping' && Number.isFinite(packet.at)) {
+        if(Number.isInteger(packet.fps)&&packet.fps>=0&&packet.fps<=360) {
+          client.fps=packet.fps;client.mode=packet.mode==='2d'?'2d':'3d';
+        }
+        return send(ws,{type:'pong',at:packet.at});
+      }
       const input=packet.type==='input' && safeInput(packet);
       if(!input) return ws.close(1008);
       world.input(id,input);
