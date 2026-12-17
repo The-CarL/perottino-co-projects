@@ -164,8 +164,8 @@ export async function createService({identity,production=false,version='dev',fol
       if(e.type!=='kill') continue;
       metrics.eliminations++;
       const killer=clients.get(e.killer), victim=clients.get(e.victim);
-      if(killer) {killer.kills++; killer.streak=(killer.streak||0)+1; killer.best=Math.max(killer.best,killer.streak);}
-      if(victim) {victim.deaths++;victim.streak=0;}
+      if(killer) {killer.kills++; killer.best=Math.max(killer.best,e.streak||0);}
+      if(victim) {victim.deaths++;}
     }
     // One serialization and deflate per world update, not per recipient. No private fields.
     const bytes=deflateRawSync(JSON.stringify(last,(_,v)=>typeof v==='number'?Math.round(v*1000)/1000:v),{level:3});
