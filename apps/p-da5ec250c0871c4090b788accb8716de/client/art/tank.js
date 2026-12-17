@@ -15,12 +15,13 @@ const palettes = [
     ember: 0xff9277, accent: 0xff8e79,
   },
 ];
-const ceramic = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.16, roughness: 0.57 });
+const ceramicPbr = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.16, roughness: 0.57 });
+const ceramicLambert = new THREE.MeshLambertMaterial({ vertexColors: true });
 const luminous = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
 const accentMaterials = new Map();
 const accentCacheLimit = 16;
-let blueprints;
-const baked = [];
+const blueprints = [];
+const baked = [[], []];
 
 const TAU = 2 * Math.PI;
 const axle = 17.12;
@@ -30,7 +31,8 @@ const trackX = 12.00;
 const straight = 2 * axle;
 const arc = Math.PI * trackR;
 const perimeter = 2 * (straight + arc);
-const linkCount = 36;
+const fullLinksPerSide = 36;
+const simpleLinksPerSide = 28;
 const turretY = 10.35;
 const socketY = 3.88;
 const socketZ = 13.18;
@@ -44,6 +46,7 @@ function trimMaterial(accent, team) {
   if (!Number.isInteger(hex) || hex < 0 || hex > 0xffffff) hex = palettes[team].accent;
   let mat = accentMaterials.get(hex);
   if (mat) accentMaterials.delete(hex);
+  // The identity swatch stays unlit on both tiers so its face renders the exact account hex.
   else mat = new THREE.MeshBasicMaterial({ color: hex, vertexColors: true, toneMapped: false });
   accentMaterials.set(hex, mat);
   if (accentMaterials.size > accentCacheLimit) {
@@ -61,7 +64,7 @@ function corners(w, d, c) {
 }
 
 // Convex XZ outline, with planar bevels of constant width and a crisp ceramic face.
-function shell(points, bottom, top, bevel) {
+function shell(points, bottom, top, bevel, topBevelOnly = false) {
   const area = points.reduce((sum, p, i) => {
     const q = points[(i + 1) % points.length];
     return sum + p[0] * q[1] - p[1] * q[0];
@@ -79,20 +82,23 @@ function shell(points, bottom, top, bevel) {
     const m = inset / (1 + ax * bx + az * bz);
     return [x + (ax + bx) * m, y, z + (az + bz) * m];
   });
-  const rings = [ring(bottom,b), ring(bottom+b,0), ring(top-b,0), ring(top,b)];
+  const rings = topBevelOnly
+    ? [ring(bottom,0), ring(top-b,0), ring(top,b)]
+    : [ring(bottom,b), ring(bottom+b,0), ring(top-b,0), ring(top,b)];
+  const roof = rings[rings.length - 1];
   const positions = [], shade = [];
   const triangle = (a, c, d, s) => { positions.push(...a,...c,...d); shade.push(s,s,s); };
   for (let j = 0; j < rings.length - 1; j++) {
     const low = rings[j], high = rings[j+1];
     for (let i = 0; i < points.length; i++) {
-      const n = (i + 1) % points.length, s = [0.42, 0.67, 0.85][j];
+      const n = (i + 1) % points.length, s = [0.42, 0.67, 0.85][j + 4 - rings.length];
       triangle(low[i],low[n],high[n],s);
       triangle(low[i],high[n],high[i],s);
     }
   }
   for (let i = 1; i < points.length - 1; i++) {
     triangle(rings[0][0],rings[0][i+1],rings[0][i],0.42);
-    triangle(rings[3][0],rings[3][i],rings[3][i+1],1);
+    triangle(roof[0],roof[i],roof[i+1],1);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -101,15 +107,16 @@ function shell(points, bottom, top, bevel) {
   return g;
 }
 
-function tile(w, h, d, bevel = 0.38, chamfer = Math.min(w, d) * 0.17) {
-  return shell(corners(w, d, chamfer), -h / 2, h / 2, Math.min(bevel, chamfer));
+function tile(w, h, d, bevel = 0.38, topBevelOnly = false) {
+  const chamfer = Math.min(w, d) * 0.17;
+  return shell(corners(w, d, chamfer), -h / 2, h / 2, Math.min(bevel, chamfer), topBevelOnly);
 }
 
 function cylinder(r, h, segments = 12) {
   return new THREE.CylinderGeometry(r, r, h, segments);
 }
 
-function builder() {
+function builder(simple = false) {
   const list = [];
   function add(slot, geometry, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
     const g = geometry.index ? geometry.toNonIndexed() : geometry.clone();
@@ -118,9 +125,11 @@ function builder() {
     list.push({ slot, g });
   }
   function plate(slot, x, y, z, w, h, d, bevel, yaw = 0, pitch = 0) {
-    add(slot, tile(w, h, d, bevel), x, y, z, pitch, yaw);
+    // At the low tier, tiny applique plates read as color blocks rather than beveled relief.
+    const g = simple && h <= 0.65 ? new THREE.BoxGeometry(w, h, d) : tile(w, h, d, bevel, simple);
+    add(slot, g, x, y, z, pitch, yaw);
   }
-  function hull(slot, points, bottom, top, bevel) { add(slot, shell(points, bottom, top, bevel)); }
+  function hull(slot, points, bottom, top, bevel) { add(slot, shell(points, bottom, top, bevel, simple)); }
   function bake() {
     const vertices = list.reduce((sum, {g}) => sum + g.attributes.position.count, 0);
     const positions = new Float32Array(vertices * 3), normals = new Float32Array(vertices * 3);
@@ -165,22 +174,22 @@ function paint({geom, slots, vertices}, palette) {
   return out;
 }
 
-function trackOutline(r) {
+function trackOutline(r, capSteps = 8) {
   const points = [];
   for (let cap = 0; cap < 2; cap++) {
-    for (let i = 0; i <= 8; i++) {
-      const a = Math.PI * (cap + i / 8);
+    for (let i = 0; i <= capSteps; i++) {
+      const a = Math.PI * (cap + i / capSteps);
       points.push([Math.cos(a) * r, (cap === 0 ? axle : -axle) + Math.sin(a) * r]);
     }
   }
   return points;
 }
 
-function lug(x, skew) {
+function lug(x, skew, toe = 0.25) {
   // A single low ridge, divided at z=0 so it touches the floor along the straight run.
-  const a = [x-1.13-skew,0.25,-0.66], b = [x+1.13-skew,0.25,-0.66];
+  const a = [x-1.13-skew,toe,-0.66], b = [x+1.13-skew,toe,-0.66];
   const c = [x-1.24,0.39,0], d = [x+1.24,0.39,0];
-  const e = [x-1.13+skew,0.25,0.66], f = [x+1.13+skew,0.25,0.66];
+  const e = [x-1.13+skew,toe,0.66], f = [x+1.13+skew,toe,0.66];
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute([
     ...a,...c,...d, ...a,...d,...b, ...c,...e,...f, ...c,...f,...d,
@@ -199,9 +208,9 @@ function arcSafeLink(g) {
   return g;
 }
 
-function build() {
-  const base = builder(), lights = builder(), swivel = builder(), head = builder(), face = builder();
-  const lens = builder(), orb = builder(), links = builder();
+function build(simple) {
+  const base = builder(simple), lights = builder(simple), swivel = builder(simple), head = builder(simple);
+  const face = builder(), lens = builder(simple), orb = builder(), links = builder();
 
   // Keel, angular dark undershell, swept fenders and a split ceramic prow.
   base.hull('seam', [[-8,18.9],[8,18.9],[10.65,14.4],[10.65,-15],[7.9,-18.7],[-7.9,-18.7],[-10.65,-15],[-10.65,14.4]], 2.45, 7.85, 1.1);
@@ -211,17 +220,28 @@ function build() {
   base.plate('seam', 0,8.9,17.2, 2.1,1.5,4.8,0.32);
   for (const s of [-1, 1]) {
     // Track frame and inset suspension assembly; real negative space outside the deck.
-    base.add('rubber', shell(trackOutline(3.58),-2.70,2.70,0.32), s*trackX,trackY,0,0,0,Math.PI/2);
-    const hub = cylinder(2.63,0.48,12), rim = cylinder(1.86,0.36,10);
-    for (const z of [-16.75,-9.3,0,9.3,16.75]) {
-      base.add('seam', hub, s*14.65,trackY,z,0,0,Math.PI/2);
-      base.add(z === 0 ? 'bevel' : 'steel', rim, s*14.75,trackY,z,0,0,Math.PI/2);
-      base.add('frame', cylinder(0.88,0.19,8), s*14.9,trackY,z,0,0,Math.PI/2);
-    }
-    base.plate('frame', s*14.7,5.1,0, 0.56,1.22,28.6,0.22);
-    for (const z of [-7.05, 1.9, 10.0]) {
-      base.plate('steel', s*14.68,5.72,z, 0.50,3.03,0.74,0.13,0,-0.31);
-      base.plate('trim', s*14.77,6.05,z+0.16, 0.40,1.19,0.78,0.12,0,-0.31);
+    const wheelZ = [-16.75,-9.3,0,9.3,16.75];
+    if (simple) {
+      // Same outside-facing wheel shapes, without back caps, stacked lips or shocks.
+      base.add('rubber', shell(trackOutline(3.58, 4),-2.70,2.70,0.16), s*trackX,trackY,0,0,0,Math.PI/2);
+      const rim = new THREE.CircleGeometry(1.98, 8), hub = new THREE.CircleGeometry(0.97, 6);
+      for (const z of wheelZ) {
+        base.add(z === 0 ? 'bevel' : 'steel', rim, s*14.72,trackY,z,0,s*Math.PI/2);
+        base.add('frame', hub, s*14.74,trackY,z,0,s*Math.PI/2);
+      }
+    } else {
+      base.add('rubber', shell(trackOutline(3.58),-2.70,2.70,0.32), s*trackX,trackY,0,0,0,Math.PI/2);
+      const hub = cylinder(2.63,0.48,12), rim = cylinder(1.86,0.36,10);
+      for (const z of wheelZ) {
+        base.add('seam', hub, s*14.65,trackY,z,0,0,Math.PI/2);
+        base.add(z === 0 ? 'bevel' : 'steel', rim, s*14.75,trackY,z,0,0,Math.PI/2);
+        base.add('frame', cylinder(0.88,0.19,8), s*14.9,trackY,z,0,0,Math.PI/2);
+      }
+      base.plate('frame', s*14.7,5.1,0, 0.56,1.22,28.6,0.22);
+      for (const z of [-7.05, 1.9, 10.0]) {
+        base.plate('steel', s*14.68,5.72,z, 0.50,3.03,0.74,0.13,0,-0.31);
+        base.plate('trim', s*14.77,6.05,z+0.16, 0.40,1.19,0.78,0.12,0,-0.31);
+      }
     }
     const mirror = p => p.map(([x,z]) => [s*x,z]);
     base.hull('frame', mirror([[8.65,15.55],[13.13,15.55],[14.89,11.86],[14.89,-10.68],[13.32,-14.53],[9.45,-15.03],[8.65,-10.0]]), 7.32,9.54,0.63);
@@ -296,32 +316,40 @@ function build() {
   crystal.setAttribute('faceShade', new THREE.BufferAttribute(facets, 1));
   orb.add('glow', crystal);
   orb.add('core', new THREE.OctahedronGeometry(0.98), -0.98,0.68,0.25,0.1,0.55,0.3);
-  const orbitShape = new THREE.TorusGeometry(2.33,0.11,5,30);
+  const orbitShape = new THREE.TorusGeometry(2.33,0.11,simple ? 3 : 5,simple ? 18 : 30);
   orbitShape.scale(1,0.86,1);
   orb.add('ember', orbitShape, 0,0,0,1.10,0.19,-0.32);
   orb.add('core', new THREE.OctahedronGeometry(0.27), 2.12,0.22,-0.53);
   orb.add('core', new THREE.OctahedronGeometry(0.19), -2.12,-0.22,0.53);
 
   // One draw for both moving belts. The lugs are included in the per-link geometry.
-  links.add('link', arcSafeLink(tile(6,0.65,1.89,0.20)));
-  links.add('rubber', arcSafeLink(lug(-1.43,-0.12)));
-  links.add('rubber', arcSafeLink(lug(1.43,0.12)));
+  if (simple) {
+    // Broader, low-relief links with a contrasting ridge still read as moving treads from above.
+    links.add('link', arcSafeLink(new THREE.BoxGeometry(6,0.65,2.38).toNonIndexed()));
+    links.add('rubber', arcSafeLink(lug(0,0.21,0.18)));
+  } else {
+    links.add('link', arcSafeLink(tile(6,0.65,1.89,0.20)));
+    links.add('rubber', arcSafeLink(lug(-1.43,-0.12)));
+    links.add('rubber', arcSafeLink(lug(1.43,0.12)));
+  }
   return {
     base: base.bake(), lights: lights.bake(), swivel: swivel.bake(), head: head.bake(),
     identity: paint(face.bake(), { neutral: 0xffffff }), lens: lens.bake(), orb: orb.bake(), links: links.bake(),
   };
 }
 
-function getGeometry(team) {
-  if (!blueprints) blueprints = build();
-  if (!baked[team]) {
-    const result = { identity: blueprints.identity };
+function getGeometry(team, simple) {
+  const tier = simple ? 1 : 0;
+  const blueprint = blueprints[tier] ?? (blueprints[tier] = build(simple));
+  const cache = baked[tier];
+  if (!cache[team]) {
+    const result = { identity: blueprint.identity };
     for (const slot of ['base','lights','swivel','head','lens','orb','links']) {
-      result[slot] = paint(blueprints[slot], palettes[team]);
+      result[slot] = paint(blueprint[slot], palettes[team]);
     }
-    baked[team] = result;
+    cache[team] = result;
   }
-  return baked[team];
+  return cache[team];
 }
 
 function mesh(parent, name, geometry, material, shadow = false) {
@@ -333,9 +361,9 @@ function mesh(parent, name, geometry, material, shadow = false) {
   return object;
 }
 
-function placeTracks(belts, phase, matrix) {
-  const pitch = perimeter / linkCount;
-  for (let i = 0; i < linkCount; i++) {
+function placeTracks(belts, linksPerSide, phase, matrix) {
+  const pitch = perimeter / linksPerSide;
+  for (let i = 0; i < linksPerSide; i++) {
     let path = (i * pitch + phase) % perimeter;
     let y, z, bend;
     if (path < straight) {
@@ -351,7 +379,7 @@ function placeTracks(belts, phase, matrix) {
     matrix.makeRotationX(bend).setPosition(-trackX, y + trackY, z);
     belts.setMatrixAt(i, matrix);
     matrix.setPosition(trackX, y + trackY, z);
-    belts.setMatrixAt(i + linkCount, matrix);
+    belts.setMatrixAt(i + linksPerSide, matrix);
   }
   belts.instanceMatrix.needsUpdate = true;
 }
@@ -361,12 +389,16 @@ function placeTracks(belts, phase, matrix) {
  * Set root.rotation.y for hull yaw and turret.rotation.y for relative yaw.
  * Idle energy center in the turret's rest pose: (0, 14.23, +13.18) in root space.
  * `accent` accepts #RGB, #RRGGBB, or a 24-bit integer, with team default on invalid input.
+ * `{simple: true}` selects lower-detail armor and belts, with no dynamic shadows.
  * `speed` is signed model units/s, `time` and `dt` are seconds. `recoil` is a 0–1 kick;
  * the upper carriage attacks immediately and relaxes over subsequent updates.
  */
-export function createTank(variant = 0, accent) {
+export function createTank(variant = 0, accent, { simple = false } = {}) {
   const team = variant === 1 ? 1 : 0;
-  const g = getGeometry(team);
+  const g = getGeometry(team, simple);
+  const linksPerSide = simple ? simpleLinksPerSide : fullLinksPerSide;
+  // Armor and its baked trim use the same shader, including on the instanced belts.
+  const ceramic = simple ? ceramicLambert : ceramicPbr;
   const root = new THREE.Group();
   root.name = 'Flux Ridge / tank';
   const turret = new THREE.Group();
@@ -376,16 +408,16 @@ export function createTank(variant = 0, accent) {
   carriage.name = 'Recoiling carriage';
   root.add(turret);
   turret.add(carriage);
-  mesh(root, 'Chassis', g.base, ceramic, true);
+  mesh(root, 'Chassis', g.base, ceramic, !simple);
   mesh(root, 'Running lights', g.lights, luminous);
   mesh(turret, 'Traverse housing', g.swivel, ceramic);
-  mesh(carriage, 'Ceramic cradle', g.head, ceramic, true);
+  mesh(carriage, 'Ceramic cradle', g.head, ceramic, !simple);
   mesh(carriage, 'Player identity armor', g.identity, trimMaterial(accent, team));
   mesh(carriage, 'Focus lights', g.lens, luminous);
   const energy = mesh(carriage, 'Flux knot', g.orb, luminous);
   energy.position.set(0, socketY, socketZ);
 
-  const belts = new THREE.InstancedMesh(g.links, ceramic, linkCount * 2);
+  const belts = new THREE.InstancedMesh(g.links, ceramic, linksPerSide * 2);
   belts.name = 'Moving caterpillar belts';
   belts.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   // Cover the full cycle, not just the positions at construction, without per-frame bounds work.
@@ -394,13 +426,13 @@ export function createTank(variant = 0, accent) {
   root.add(belts);
   const matrix = new THREE.Matrix4();
   let phase = 0, kick = 0;
-  placeTracks(belts, phase, matrix);
+  placeTracks(belts, linksPerSide, phase, matrix);
 
   function update({ speed = 0, dt = 0, recoil = 0, time = 0 } = {}) {
     const step = Math.max(0, dt);
     if (speed !== 0 && step > 0) {
       phase = ((phase + speed * step) % perimeter + perimeter) % perimeter;
-      placeTracks(belts, phase, matrix);
+      placeTracks(belts, linksPerSide, phase, matrix);
     }
     const impulse = THREE.MathUtils.clamp(recoil, 0, 1);
     kick = step > 0 ? Math.max(impulse, kick * Math.exp(-13.4 * step)) : impulse;

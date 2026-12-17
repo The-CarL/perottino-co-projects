@@ -16,11 +16,16 @@ const yaw = aim => Math.PI / 2 - (Number.isFinite(aim) ? aim : 0);
 const clamp = T.MathUtils.clamp;
 const pos = new T.Vector3();
 const mapBounds = Object.freeze({minX:0,minZ:0,maxX:MAP.width,maxZ:MAP.height});
-const mapSolids = MAP.obstacles.map(o => ({...o,z:o.y,d:o.h,h:o.height ?? 3,kind:o.type}));
+// These baffles are reclaimed rock rather than fabrication. Only the skin
+// changes: the source map still owns the visible footprint and collision.
+const sandstone = new Set(['north-rimwall','south-rimwall','west-baffle','east-baffle']);
+const mapSolids = MAP.obstacles.map(o => ({
+  ...o,z:o.y,d:o.h,h:o.height ?? 3,kind:sandstone.has(o.id) ? 'rock' : o.type,
+}));
 const padSites = (MAP.pickups ?? []).map(p => ({...p,z:p.y,kind:p.type,radius:2.65}));
 const padById = new Map(padSites.map(p => [p.id,p]));
 const roads = [
-  {width:9.2, points:[[-10,70],[22,70],[43,74],[64,75],[78,69],[94,66],[112,62],[137,57],[162,58],[193,62]], color:'#a79b89',edge:'#d6b58d'},
+  {width:9.2, points:[[-10,70],[22,70],[43,74],[64,75],[78,69],[94,66],[112,62],[137,57],[162,58],[193,62]], color:'#908373',edge:'#d6b58d'},
   {width:5.5, points:[[10,36],[31,26],[47,27],[69,36],[90,44],[115,45],[135,41],[157,28],[177,27]],color:'#b09b82',isSpur:true},
   {width:6, points:[[7,110],[32,106],[60,96],[83,95],[103,100],[121,107],[145,104],[174,95],[189,94]],color:'#ab947c',isSpur:true},
   {width:6.3, points:[[55,134],[52,118],[50,102],[49,90],[52,76],[64,59],[65,43],[70,24],[68,9],[69,-9]],color:'#b4a58d',isSpur:true},
@@ -34,16 +39,17 @@ function circle(radius, depth, color, opacity = 1) {
     opacity, transparent:opacity < 1, depthWrite:false, side:T.DoubleSide, toneMapped:false}));
 }
 
-function makePickupModels(scene) {
+function makePickupModels(scene, simple) {
   const pedestalGeo = new T.CylinderGeometry(0.93,1.09,.18,8);
   const gasketGeo = new T.CylinderGeometry(0.71,.79,.11,8);
   const glassGeo = new T.OctahedronGeometry(.65,0);
   const crossGeo = new T.BoxGeometry(1,.20,.31);
-  const dark = new T.MeshStandardMaterial({color:0x2a3a3b,roughness:.73});
-  const cream = new T.MeshStandardMaterial({color:0xf9e9c7,roughness:.78});
+  const shaded = (options,roughness) => simple ? new T.MeshLambertMaterial(options) : new T.MeshStandardMaterial({...options,roughness});
+  const dark = shaded({color:0x2a3a3b},.73);
+  const cream = shaded({color:0xf9e9c7},.78);
   const neon = {};
   for (const [key,color] of Object.entries({repair:0x90ffda, flux:0xffc281})) {
-    neon[key] = new T.MeshStandardMaterial({color,emissive:color,emissiveIntensity:.42,roughness:.26});
+    neon[key] = shaded({color,emissive:color,emissiveIntensity:.42},.26);
   }
   const models = new Map();
   for (const p of padSites) {
@@ -122,9 +128,13 @@ function showPlayerLabel(label, screen, width, height, p, own, color, anchor) {
 /** Scene, projections, and effects are visuals only: never mutate frame or simulate hits. */
 export function createArt(canvas) {
   const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
-  const low = coarse || (navigator.hardwareConcurrency ?? 8) <= 4;
+  const handheld = coarse || (navigator.hardwareConcurrency ?? 8) <= 4;
   const reducedQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  const renderer = new T.WebGLRenderer({canvas,antialias:!low,alpha:false,powerPreference:'high-performance'});
+  const renderer = new T.WebGLRenderer({canvas,antialias:!handheld,alpha:false,powerPreference:'high-performance'});
+  const gl = renderer.getContext();
+  const adapterInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const software = adapterInfo && /swiftshader|llvmpipe|software/i.test(gl.getParameter(adapterInfo.UNMASKED_RENDERER_WEBGL));
+  const low = handheld || software;
   renderer.outputColorSpace = T.SRGBColorSpace;
   renderer.toneMapping = T.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.22;
@@ -135,7 +145,6 @@ export function createArt(canvas) {
   renderer.shadowMap.autoUpdate = false;
   renderer.shadowMap.needsUpdate = !low;
   // The HTML surface is already viewport-sized, so update its pixel backing store only.
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, low ? 1.35 : 1.75));
   const scene = new T.Scene();
   scene.background = new T.Color(0xefb788);
   const camera = new T.OrthographicCamera(-44,44,26,-26,.1,235);
@@ -153,9 +162,9 @@ export function createArt(canvas) {
 
   const terrain = makeTerrain({bounds:mapBounds,solids:mapSolids,roads,pickups:padSites,spawns:MAP.entry,landmarks:MAP.landmarks,
     maxAnisotropy:renderer.capabilities.getMaxAnisotropy()});
-  const industry = makeIndustry({bounds:mapBounds,solids:mapSolids});
+  const industry = makeIndustry({bounds:mapBounds,solids:mapSolids,simple:low});
   scene.add(terrain.root,industry.root);
-  const pickupModels = makePickupModels(scene);
+  const pickupModels = makePickupModels(scene,low);
   const beacons = makeBeacons(scene);
   const fx = makeEffects(camera);
   scene.add(fx.root);
@@ -184,6 +193,7 @@ export function createArt(canvas) {
     camera.left = -viewY * a / 2; camera.right = viewY * a / 2;
     camera.bottom = -viewY / 2; camera.top = viewY / 2;
     camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, software ? Math.min(1,Math.sqrt(720000/(width*height))) : low ? 1.35 : 1.75));
     renderer.setSize(width,height,false);
   }
   function poseCamera() {
@@ -193,7 +203,7 @@ export function createArt(canvas) {
   resize(); poseCamera();
 
   function makeActor(p, own, color) {
-    const model = createTank(own ? 0 : 1,color);
+    const model = createTank(own ? 0 : 1,color,{simple:low});
     model.root.scale.set(TANK_SCALE,EMITTER_Y/14.23,TANK_SCALE);
     model.root.traverse(o => { if (o.isMesh) o.castShadow = false; });
     scene.add(model.root);
