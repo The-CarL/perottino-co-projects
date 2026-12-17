@@ -21,7 +21,8 @@ const params = {
 };
 function aws(args, input) {
   try {
-    return JSON.parse(execFileSync('aws', ['secretsmanager', ...args], {input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']}));
+    // Use a native pipe for the AWS CLI's file:///dev/stdin reopen.
+    return JSON.parse(execFileSync('sh', ['-c', 'cat | aws secretsmanager "$@"', 'flux-secret', ...args], {input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']}));
   } catch (error) {
     // Never print error objects/stderr from secret-taking commands.
     const kind = /\(([A-Za-z]+(?:Exception|Error))\)/.exec(error.stderr || '')?.[1] ?? 'AWS CLI failure';
