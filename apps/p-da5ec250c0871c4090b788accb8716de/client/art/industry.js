@@ -431,7 +431,7 @@ function mix(n) {
  * total height h; geometry is grounded at Y=0. Only industry-owned kinds
  * (building, tank, wall, crate) are rendered. update(time) takes seconds.
  */
-export function makeIndustry({ bounds, solids, seed = 250 }) {
+export function makeIndustry({ bounds, solids, seed = 250, simple = false }) {
   const root = new THREE.Group();
   root.name = 'Flux Ridge · Industry';
   const enamel = batch(), lit = batch();
@@ -465,19 +465,18 @@ export function makeIndustry({ bounds, solids, seed = 250 }) {
     model(builder(item, target/top, item.hash & 1, ox, oz, enamel, lit));
   }
 
+  const shaded = (options, roughness) => simple
+    ? new THREE.MeshLambertMaterial(options)
+    : new THREE.MeshStandardMaterial({...options, roughness});
   if (enamel.idx.length) {
-    const shell = mesh(enamel, new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: .79,
-    }), 'Batched enamel & hardware', ox, oz);
+    const shell = mesh(enamel, shaded({vertexColors: true},.79), 'Batched enamel & hardware', ox, oz);
     shell.castShadow = true;
     shell.receiveShadow = true;
     root.add(shell);
   }
   let emit;
   if (lit.idx.length) {
-    emit = new THREE.MeshStandardMaterial({
-      vertexColors: true, roughness: .63, emissive: '#35bfa9', emissiveIntensity: .42,
-    });
+    emit = shaded({vertexColors:true, emissive:'#35bfa9',emissiveIntensity:.42},.63);
     root.add(mesh(lit, emit, 'Batched peppermint cells', ox, oz));
   }
   return {

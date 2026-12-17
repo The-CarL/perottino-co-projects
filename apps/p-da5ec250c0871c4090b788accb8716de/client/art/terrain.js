@@ -127,6 +127,21 @@ function drawTerrain(bounds, solids, roads, decorations, cliffs, pickups, spawns
   // A little site identity large enough to read at play scale; not game-critical text.
   for (const l of landmarks) {
     if (l.type === 'plaza') {
+      c.save(); c.translate(l.x,l.y); c.rotate(-.16);
+      for (const d of [-1,1]) {
+        for (const e of [-1,1]) {
+          c.save(); c.scale(d,e);
+          c.strokeStyle = '#fce9c5b3'; c.lineWidth = .24;
+          c.beginPath(); c.moveTo(9.7,10.4); c.lineTo(12.1,10.4); c.lineTo(14.4,8.72); c.stroke();
+          c.fillStyle = '#f8d297b3';
+          for (let i=0;i<4;i++) {
+            c.beginPath(); c.moveTo(12.9+i*.65,10.45-i*.31); c.lineTo(13.8+i*.65,9.75-i*.31);
+            c.lineTo(14.04+i*.65,10.0-i*.31); c.lineTo(13.10+i*.65,10.70-i*.31); c.fill();
+          }
+          c.restore();
+        }
+      }
+      c.restore();
       stencil(c,l.x+1,l.y-4.0,'S U N W E L L',-.12,2.22,'#f9edc9c8');
       stencil(c,l.x+1,l.y-6.1,'0 7 / JUNCTION',-.12,.94,'#fcf0d4ba');
     } else if (l.type === 'gate') {
@@ -237,9 +252,9 @@ function batchMesa(list, seed, boundary = false) {
       ? [[-0.04,1], [.15,1.00], [.23,.89], [.39,.85], [.44,.90], [.63,.83], [.69,.78], [.86,.74], [1,.62]]
       : [[-0.05,1], [.18,1], [.27,.92], [.57,.83], [.75,.68], [1,.52]];
     const rings = tiers.map(([height, scale]) => shape.map(([sx,sz,sj]) => [
-      x + (sx * scale + drift * height) * w,
+      x + clamp(sx * scale + drift * height,-.497,.497) * w,
       h * (height + (sj - 0.5) * Math.min(0.16, height * 0.46)),
-      z + (sz * scale - drift * height * 0.64) * d,
+      z + clamp(sz * scale - drift * height * .64,-.497,.497) * d,
     ]));
     const hot = 0.87 + rng() * 0.20;
     for (let j = 0; j < rings.length - 1; j++) {
