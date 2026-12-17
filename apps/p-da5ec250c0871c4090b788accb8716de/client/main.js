@@ -29,6 +29,21 @@ const ui=createUI(document.querySelector('#ui'),{
     if(profile.preferences.sound)sound.unlock();
   }
 });
+// Software WebGL can block the first usable frame for tens of seconds. Keep the
+// same simulation, controls, HUD and event stream with an accelerated 2D view.
+function preferFlat(){
+  const choice=new URLSearchParams(location.search).get('graphics');
+  if(choice==='2d'||choice==='3d')return choice==='2d';
+  try{
+    const probe=document.createElement('canvas');
+    const gl=probe.getContext('webgl2',{failIfMajorPerformanceCaveat:true});
+    if(!gl)return true;
+    const debug=gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):'';
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /swiftshader|llvmpipe|software rasterizer|softpipe|microsoft basic render/i.test(renderer);
+  }catch{return true;}
+}
 async function renderer(flat=false) {
   rendering=true;
   if(!flat) {
@@ -111,6 +126,7 @@ function animate(now) {
   const dt=Math.min(.1,Math.max(.001,(now-previous)/1000));previous=now;
   if(!art||!input||!connected||!timeline.me||rendering)return;
   const intent=input.read();
+  if(intent.x||intent.y||intent.fire)ui.dismissHints?.();
   if(now-lastInput>30)pushInput(now);
   const frame=timeline.frame(now,dt,intent,config,ping);
   frame.profile=profile;frame.session=session;
@@ -135,4 +151,4 @@ setInterval(()=>{
   }
 },150);
 let previous=performance.now();
-connect();renderer();requestAnimationFrame(animate);
+connect();renderer(preferFlat());requestAnimationFrame(animate);
