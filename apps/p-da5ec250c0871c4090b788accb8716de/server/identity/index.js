@@ -139,7 +139,7 @@ export function createIdentityService({ store, oauth, adminEmail, now = Date.now
   }
   return {
     request, session,
-    async record(sub, delta) { if (store && opaque(sub)) await store.record(profileKey(sub), delta); },
+    async record(sub, delta, opId) { if (store && opaque(sub)) await store.record(profileKey(sub), delta, opId); },
     async loadConfig() { return store ? store.loadConfig() : null; },
     async saveConfig(config) { if (store) await store.saveConfig(config); },
     async loadWorld() { return store ? store.loadWorld() : null; },

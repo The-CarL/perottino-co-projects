@@ -7,6 +7,9 @@ import { nextProgression, STAT_KEYS } from './profile.js';
 
 const configKey = 'config#game';
 const worldKey = 'checkpoint#world';
+const RECEIPT_SECONDS = 24 * 60 * 60;
+const validOperationId = id => typeof id === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 export function createStore(table, client = DynamoDBDocumentClient.from(new DynamoDBClient({ maxAttempts: 3 }))) {
@@ -26,8 +29,11 @@ export function createStore(table, client = DynamoDBDocumentClient.from(new Dyna
     }))).Attributes;
   }
 
-  async function record(pk, delta) {
+  async function record(pk, delta, opId) {
+    if (opId !== undefined && !validOperationId(opId)) throw new Error('Invalid progression operation ID');
     if (STAT_KEYS.every(key => !Number.isSafeInteger(delta?.[key]) || delta[key] <= 0)) return;
+    const receipt = opId === undefined ? null : `progression-op#${pk}#${opId.toLowerCase()}`;
+    const ttl = Math.floor(Date.now() / 1000) + RECEIPT_SECONDS;
     // Different writers can record the same pilot concurrently. CAS only the
     // progression version so edits to paint, preferences, etc. are independent.
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -37,19 +43,25 @@ export function createStore(table, client = DynamoDBDocumentClient.from(new Dyna
       const values = { ':stats': progression, ':next': (rev ?? 0) + 1 };
       if (rev !== undefined) values[':prior'] = rev;
       try {
-        // The client request token prevents duplicate gains if Dynamo commits
-        // but the SDK retries the same request after a transient transport error.
+        // The token deduplicates SDK transport retries of this CAS attempt.
+        // The receipt atomically deduplicates caller retries across CAS
+        // attempts, connections, and task replacements for at least 24 hours.
+        const changes = [{ Update: {
+          TableName: table, Key: { pk }, UpdateExpression: 'SET progression = :stats, progressionRev = :next',
+          ConditionExpression: rev === undefined ? 'attribute_not_exists(progressionRev)' : 'progressionRev = :prior',
+          ExpressionAttributeValues: values,
+        } }];
+        if (receipt) changes.push({ Put: {
+          TableName: table, Item: { pk: receipt, ttl }, ConditionExpression: 'attribute_not_exists(pk)',
+        } });
         await send(new TransactWriteCommand({
-          ClientRequestToken: randomUUID(),
-          TransactItems: [{ Update: {
-            TableName: table, Key: { pk }, UpdateExpression: 'SET progression = :stats, progressionRev = :next',
-            ConditionExpression: rev === undefined ? 'attribute_not_exists(progressionRev)' : 'progressionRev = :prior',
-            ExpressionAttributeValues: values,
-          } }],
+          ClientRequestToken: randomUUID(), TransactItems: changes,
         }));
         return;
       } catch (error) {
-        if (error.name !== 'TransactionCanceledException' || !error.CancellationReasons?.length ||
+        if (error.name !== 'TransactionCanceledException') throw error;
+        if (receipt && error.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed') return;
+        if (!error.CancellationReasons?.length ||
             error.CancellationReasons.some(({ Code }) => !['ConditionalCheckFailed', 'TransactionConflict', 'None'].includes(Code)) ||
             !error.CancellationReasons.some(({ Code }) => Code === 'ConditionalCheckFailed' || Code === 'TransactionConflict')) throw error;
         await sleep(Math.min(100, 4 * 2 ** attempt) * (0.5 + Math.random()));
