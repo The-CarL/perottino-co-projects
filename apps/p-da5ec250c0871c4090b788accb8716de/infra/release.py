@@ -23,6 +23,11 @@ from foundation import (BALANCER, BASE, CERT, HOST, LOG_GROUP, NAME, ORIGIN, PRO
 APP = Path(__file__).resolve().parents[1]
 BASE_IMAGE = 'public.ecr.aws/docker/library/node@sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce'
 NODE_VERSION = '22.24.0'
+RELEASE_BRANCH = 'flux/core'
+RELEASE_SHA = '58de27f0f1212cec733f2ef5649380d8a8c8488e'
+RELEASE_REVIEW = 'r-3c02ee4c8e6e9e12cf327ace36cd7af5'
+REVIEWER = 'e-9464c447856bc9122a55c525'
+RELEASE_PR = 29
 DNS_STACK = os.environ['PEROTTINO_PROJECT_DNS_STACK_PREFIX'] + SUFFIX
 DNS_ZONE = os.environ['PEROTTINO_PROJECT_ZONE_ID']
 DNS_ROLE = os.environ['PEROTTINO_PROJECT_DNS_ROLE_ARN']
@@ -76,10 +81,25 @@ def check_rollout_target(record):
         raise RuntimeError('ECS target group does not match the Flux Ridge deployment record')
 
 
+def release_tags(sha):
+    return {**provenance(sha, RELEASE_BRANCH), 'perottino:review-id': RELEASE_REVIEW}
+
+
 def verify_revision(sha):
-    if not re.fullmatch(r'[a-f0-9]{40}', sha):
-        raise RuntimeError('Use the full integrated SHA from the release handoff')
-    run('git', '-C', APP, 'merge-base', '--is-ancestor', sha, 'origin/main')
+    if sha != RELEASE_SHA or git('rev-parse', '--verify', f'refs/remotes/origin/{RELEASE_BRANCH}') != sha:
+        raise RuntimeError('The release must match the authorized review SHA and the freshly fetched flux/core tip')
+    review = json.loads(run('employee', 'project.review.status', json.dumps({'projectId': PRODUCT, 'commitSha': sha}),
+                            capture_output=True, text=True).stdout)
+    item = review.get('review') or {}
+    if not review.get('current') or any(item.get(k) != v for k, v in {
+        'projectId': PRODUCT, 'commitSha': sha, 'prNumber': RELEASE_PR, 'reviewId': RELEASE_REVIEW,
+        'reviewerId': REVIEWER, 'decision': 'approve',
+    }.items()):
+        raise RuntimeError('The exact company review authorization was not verified')
+    # A company approval is not a GitHub approval and does not authorize merging to main.
+    contract = git('show', f'{sha}:apps/{PRODUCT}/CONTRACT.md')
+    if PRODUCT not in contract or ' ' + ORIGIN + '.' not in contract:
+        raise RuntimeError('The reviewed application does not match this exact product origin')
     git('cat-file', '-e', f'{sha}:apps/{PRODUCT}/package-lock.json')
 
 
@@ -187,7 +207,7 @@ def stage(path, record, sha, handoff, output, tools):
     row = releases.setdefault(sha, {})
     if row.get('identityRefs', refs) != refs:
         raise RuntimeError('This release was staged against different identity refs; create a new Git revision')
-    row['identityRefs'] = refs
+    row.update(identityRefs=refs, releaseBranch=RELEASE_BRANCH, reviewId=RELEASE_REVIEW, reviewPr=RELEASE_PR)
     registry = f'{record["account"]}.dkr.ecr.{REGION}.amazonaws.com'
     if existing:
         if (row.get('imageDigest') or row.get('expectedImageDigest')) != existing['imageDigest']:
@@ -230,31 +250,43 @@ def stage(path, record, sha, handoff, output, tools):
                      'awslogs-group': LOG_GROUP, 'awslogs-region': REGION, 'awslogs-stream-prefix': 'app',
                      'mode': 'non-blocking', 'max-buffer-size': '4m',
                  }},
-             }], tags=aws_tags(provenance(sha), lower=True))['taskDefinition']
+             }], tags=aws_tags(release_tags(sha), lower=True))['taskDefinition']
     row['taskDefinitionArn'] = td['taskDefinitionArn']
     row['stagedAt'] = timestamp()
     save(path, record)
+    verify_registered_config(record, sha, td)
     verify_definition(record, sha)
     print(row['taskDefinitionArn'])
+
+
+def verify_registered_config(record, sha, td):
+    # Validate the native registration receipt in memory, not the unscoped
+    # DescribeTaskDefinition API, which this worker has no permission to call.
+    row = record['releases'][sha]
+    c, = td['containerDefinitions']
+    env = {e['name']: e['value'] for e in c.get('environment', [])}
+    if (td['family'] != NAME or td['status'] != 'ACTIVE' or not c or c['name'] != 'web'
+        or not c['image'].endswith('@' + row['imageDigest']) or env.get('RELEASE_SHA') != sha
+        or td['executionRoleArn'] != record['roles']['exec']['roleArn']
+        or td['taskRoleArn'] != record['roles']['runtime']['roleArn']
+        or c['secrets'] != [{'name': 'FLUX_ADMIN_EMAIL', 'valueFrom': row['identityRefs']['adminSecretArn']}]
+        or 'FLUX_ADMIN_EMAIL' in env):
+        raise RuntimeError('Registration response did not match trusted manifest')
 
 
 def verify_definition(record, sha):
     row = record['releases'][sha]
     arn = row['taskDefinitionArn']
-    response = aws('ecs', 'describe-task-definition', taskDefinition=arn, include=['TAGS'])
-    t = response['taskDefinition']
-    c, = t['containerDefinitions']
-    tags = lower_map(response['tags'])
+    prefix = f'arn:aws:ecs:{REGION}:{record["account"]}:task-definition/{NAME}:'
+    if not re.fullmatch(re.escape(prefix) + r'[1-9][0-9]*', arn) or not row.get('stagedAt'):
+        raise RuntimeError('Task definition ARN does not match the registered release record')
+    tags = lower_map(aws('ecs', 'list-tags-for-resource', resourceArn=arn)['tags'])
     check_tag_map(tags)
-    env = {v['name']: v['value'] for v in c.get('environment', [])}
-    if (t['taskDefinitionArn'] != arn or t['family'] != NAME or t['status'] != 'ACTIVE'
-        or tags.get('factory:commit') != sha or env.get('RELEASE_SHA') != sha
-        or not c['image'].endswith('@' + row['imageDigest']) or c['name'] != 'web'
-        or t['executionRoleArn'] != record['roles']['exec']['roleArn']
-        or t['taskRoleArn'] != record['roles']['runtime']['roleArn']
-        or c['secrets'] != [{'name': 'FLUX_ADMIN_EMAIL', 'valueFrom': row['identityRefs']['adminSecretArn']}]
-        or 'FLUX_ADMIN_EMAIL' in env):
-        raise RuntimeError('Task definition does not match the tagged release record')
+    if (tags.get('factory:commit') != sha or tags.get('factory:branch') != row['releaseBranch']
+        or tags.get('perottino:review-id') != row['reviewId']):
+        raise RuntimeError('Task definition provenance does not match the tagged release record')
+    # application.ecs verifies the exact task definition before applying a
+    # service mutation; wait_for independently proves its running image digest.
     return arn
 
 
@@ -321,7 +353,7 @@ def ecs_change(path, record, arn, sha, count, operation):
             'subnets': [record['subnetA'], record['subnetB']], 'securityGroups': [record['taskSg']], 'desiredCount': count,
             'targetGroupArn': record['targetGroupArn'], 'containerName': 'web', 'containerPort': 8080}
     if operation == 'create':
-        args.update(commit=sha, branch='main', author=git('show', '-s', '--format=%an', sha))
+        args.update(commit=sha, branch=RELEASE_BRANCH, author=git('show', '-s', '--format=%an', sha))
     if record.get('pendingEcsRequest'):
         raise RuntimeError('Previous ECS request is unresolved; reconcile the exact receipt and service first')
     record['pendingEcsRequest'] = {'submittedAt': timestamp(), **args}
@@ -410,6 +442,7 @@ def wss_check(sha, tools, alb=None):
 
 
 def publish(path, record, sha, tools):
+    verify_revision(sha)
     check_alb_destination(record)
     verify(path, record, sha)
     wss_check(sha, tools, record['albDns'])
@@ -433,7 +466,7 @@ def publish(path, record, sha, tools):
     save(path, record)
     stack = aws('cloudformation', 'create-stack', StackName=DNS_STACK, RoleARN=DNS_ROLE,
                 ResourceTypes=['AWS::Route53::RecordSet'], TemplateBody=json.dumps(body),
-                Tags=aws_tags(provenance(sha)))
+                Tags=aws_tags(release_tags(sha)))
     record['dnsStackId'] = stack['StackId']
     record['dnsDestination'] = record['albDns']
     save(path, record)
