@@ -2,6 +2,9 @@
 // No email is written to source, files, process argv, or output.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import {
+  CreateSecretCommand, DescribeSecretCommand, SecretsManagerClient,
+} from '@aws-sdk/client-secrets-manager';
 const Name = `${process.env.PEROTTINO_PROJECT_SECRET_PREFIX || ''}flux-ridge-admin-email`;
 const tags = JSON.parse(process.env.PEROTTINO_PROJECT_AWS_TAGS || 'null');
 if (!process.env.PEROTTINO_PROJECT_SECRET_PREFIX || !tags?.['factory:project-id']) throw new Error('Missing AWS project scope');
@@ -19,20 +22,20 @@ const params = {
   Name, Description: 'Flux Ridge verified-account admin restriction; ECS secret injection only',
   SecretString: value, Tags: Object.entries(tags).map(([Key,Value]) => ({Key,Value})),
 };
-function aws(args, input) {
+const client = new SecretsManagerClient({ maxAttempts: 2 });
+async function aws(command) {
   try {
-    // Use a native pipe for the AWS CLI's file:///dev/stdin reopen.
-    return JSON.parse(execFileSync('sh', ['-c', 'cat | aws secretsmanager "$@"', 'flux-secret', ...args], {input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe']}));
+    return await client.send(command);
   } catch (error) {
-    // Never print error objects/stderr from secret-taking commands.
-    const kind = /\(([A-Za-z]+(?:Exception|Error))\)/.exec(error.stderr || '')?.[1] ?? 'AWS CLI failure';
-    throw new Error(`${args[0]}: ${kind}`);
+    // Never print AWS error contents from secret-taking commands.
+    const kind = /^[A-Za-z]{1,100}$/.test(error.name) ? error.name : 'AWS API failure';
+    throw new Error(`${command.constructor.name}: ${kind}`);
   }
 }
 // CreateSecret rejects existing names; deliberately never updates/adopts one.
-const { ARN } = aws(['create-secret', '--cli-input-json', 'file:///dev/stdin'], JSON.stringify(params));
+const { ARN } = await aws(new CreateSecretCommand(params));
 console.log(JSON.stringify({ secretArn: ARN }));
-const described = aws(['describe-secret', '--secret-id', ARN]);
+const described = await aws(new DescribeSecretCommand({ SecretId: ARN }));
 const actual = Object.fromEntries(described.Tags.map(({Key,Value}) => [Key, Value]));
 if (described.ARN !== ARN || described.Name !== Name || Object.entries(tags).some(([k,v]) => actual[k] !== v)) {
   throw new Error('Created secret metadata did not match ownership record');
