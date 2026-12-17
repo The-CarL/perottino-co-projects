@@ -1,5 +1,5 @@
 import {
-  MAP, MAX_HP, MAX_STEP, ORB_RADIUS, PHYSICS, TANK_RADIUS, canOccupy, clamp,
+  CONFIG_SPEC, MAP, MAX_HP, MAX_STEP, ORB_RADIUS, PHYSICS, TANK_RADIUS, canOccupy, clamp,
   clearLine, move, normalizeInput, sanitizeConfig, segmentBoxTime, wrapAngle,
 } from '../shared/game.js';
 
@@ -10,6 +10,13 @@ const BOT_PROFILES = [
   ['Cinderline', '#ee7749'], ['Beacon Wisp', '#baabfe'], ['Sunspoke', '#ffb36a'],
   ['Redshift', '#fc8597'], ['Haywire', '#b9ce5c'], ['Coal Ember', '#9baaee'], ['Quarry Arc', '#c5e1b4'],
 ];
+const RELIEF_CALLSIGNS = [
+  'Arc Mantis', 'Solar Lynx', 'Quartz Pike', 'Mica Swift', 'Spur Ghost', 'Volt Cricket',
+  'Dawn Chime', 'Drift Quill', 'Acid Wren', 'Grit Streak', 'Jasper Ray', 'Flint Opal',
+  'Heat Fin', 'Weld Lark', 'Tarn Hawk', 'Static Glen',
+];
+const ROTATE_BOT_AT = 10;
+const CHECKPOINT_VERSION = 1;
 const INPUT_TIMEOUT_MS = 750;
 const PICKUP_RADIUS = 2.65;
 const GRID_SIZE = 4;
@@ -20,6 +27,15 @@ const IDLE = { x: 0, y: 0, fire: false };
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const alive = p => p.respawnUntil === 0;
 const remaining = (until, now) => Math.max(0, Math.ceil(until - now - EPS));
+const inIntRange = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
+const botId = slot => `bot-${slot + 1}`;
+function botProfile(slot, generation) {
+  const relief = generation % 2;
+  const cycle = Math.floor(generation / 2);
+  const base = relief ? RELIEF_CALLSIGNS[slot] : BOT_PROFILES[slot][0];
+  const suffix = cycle ? ` ${cycle + 1}` : '';
+  return { name: base.slice(0, 16 - suffix.length) + suffix, color: BOT_PROFILES[(slot + relief * 5) % BOT_PROFILES.length][1] };
+}
 
 // A static, padded 8-neighbor grid. The same walls used by tank movement stop links;
 // diagonals cannot cut through a solid corner. BFS runs only when a bot changes route.
@@ -127,7 +143,7 @@ export class World {
       return actor;
     }
     this.fillBots(1); // Make the slot before picking a spawn.
-    const p = this.makePlayer(id, profile, false);
+    const p = this.makePlayer(id, profile);
     return p;
   }
 
@@ -152,15 +168,29 @@ export class World {
     return { ...this.config };
   }
 
-  makePlayer(id, { name = 'Guest', color = '#27dffa' }, bot) {
+  makePlayer(id, { name = 'Guest', color = '#27dffa' }, slot = null, restored = null) {
+    const bot = slot !== null;
     const p = {
       id, name, color, bot, x: 92, y: 66, angle: 0, aim: 0, hp: MAX_HP, maxHp: MAX_HP,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, respawn: 0, shield: 0, boost: 0,
       respawnUntil: 0, shieldUntil: 0, boostUntil: 0, shotAt: 0,
       controls: IDLE, inputAt: -Infinity,
     };
-    if (bot) p.brain = { side: this.random() < 0.5 ? -1 : 1, nextThink: 0, nextSide: 0, path: [], roam: null };
-    this.spawn(p, true);
+    if (bot) {
+      p.slot = slot;
+      p.generation = restored?.generation ?? 0;
+      p.brain = { side: this.random() < 0.5 ? -1 : 1, nextThink: 0, nextSide: 0, path: [], roam: null };
+    }
+    if (restored) {
+      const { x, y, angle, aim, hp, kills, deaths, streak, bestStreak, respawn, shield, boost, cooldown } = restored;
+      Object.assign(p, {
+        x, y, angle: wrapAngle(angle), aim: wrapAngle(aim), hp, kills, deaths, streak, bestStreak, respawn, shield, boost,
+        respawnUntil: respawn ? this.time + respawn : 0,
+        shieldUntil: shield ? this.time + shield : 0,
+        boostUntil: boost ? this.time + boost : 0,
+        shotAt: this.time + cooldown,
+      });
+    } else this.spawn(p, true);
     this.players.set(id, p);
     return p;
   }
@@ -197,10 +227,29 @@ export class World {
       }
       if (score > best) { best = score; chosen = s; }
     }
+    if (others.some(o => distance(chosen, o) < 6)) {
+      // At capacity (or with a deliberately camped lane) every authored spawn
+      // can be occupied. Fall back to a clear grid position instead of stacking.
+      let spare = null, spareScore = -Infinity;
+      for (let i = 0; i < this.nav.nodes.length; i += 2) {
+        const s = this.nav.nodes[i];
+        if (!s || s.x < 8 || s.y < 8 || s.x > MAP.width - 8 || s.y > MAP.height - 8) continue;
+        const nearest = others.reduce((min, o) => Math.min(min, distance(s, o)), Infinity);
+        if (nearest < 8) continue;
+        const score = Math.min(34, nearest) - Math.hypot(s.x - 92, s.y - 66) * 0.13;
+        if (score > spareScore) { spareScore = score; spare = s; }
+      }
+      if (spare) return { x: spare.x, y: spare.y, aim: Math.atan2(66 - spare.y, 92 - spare.x) };
+    }
     return chosen;
   }
 
   spawn(p, first) {
+    if (p.bot && !first && p.kills >= ROTATE_BOT_AT) {
+      p.generation++;
+      Object.assign(p, botProfile(p.slot, p.generation), { kills: 0, deaths: 0, streak: 0, bestStreak: 0 });
+      this.shots = this.shots.filter(s => s.owner !== p.id);
+    }
     const spot = this.chooseSpawn(p, first);
     Object.assign(p, {
       x: spot.x, y: spot.y, angle: spot.aim, aim: spot.aim, hp: MAX_HP,
@@ -225,10 +274,9 @@ export class World {
     const count = Math.max(0, this.config.botCount - humans - incoming);
     while (bots.length > count) this.deletePlayer(bots.pop().id);
     for (let i = 0; i < BOT_PROFILES.length && bots.length < count; i++) {
-      const id = `bot-${i + 1}`;
+      const id = botId(i);
       if (this.players.has(id)) continue;
-      const [name, color] = BOT_PROFILES[i];
-      bots.push(this.makePlayer(id, { name, color }, true));
+      bots.push(this.makePlayer(id, botProfile(i, 0), i));
     }
   }
 
@@ -391,6 +439,8 @@ export class World {
     if (target.hp > 0) return;
     target.deaths++;
     target.streak = 0;
+    target.shieldUntil = 0;
+    target.shield = 0;
     target.boostUntil = 0;
     target.boost = 0;
     target.respawnUntil = this.time + this.config.respawnMs;
@@ -491,5 +541,56 @@ export class World {
       pickups: this.pickups.filter(p => p.readyAt <= this.time).map(({ id, x, y, type }) => ({ id, x, y, type })),
       events,
     };
+  }
+
+  // Preserve enough world state for a replaced single task to continue the arena,
+  // not a live session. Deadlines are relative to the paused simulation clock.
+  checkpoint() {
+    return {
+      v: CHECKPOINT_VERSION,
+      time: Math.round(this.time),
+      bots: [...this.players.values()].filter(p => p.bot).map(p => {
+        const { slot, generation, x, y, angle, aim, hp, kills, deaths, streak, bestStreak } = p;
+        return {
+          slot, generation, x, y, angle, aim, hp, kills, deaths, streak, bestStreak,
+          respawn: remaining(p.respawnUntil, this.time), shield: remaining(p.shieldUntil, this.time),
+          boost: remaining(p.boostUntil, this.time), cooldown: remaining(p.shotAt, this.time),
+        };
+      }),
+      pickups: this.pickups.map(p => ({ id: p.id, readyIn: remaining(p.readyAt, this.time) })),
+    };
+  }
+
+  restore(saved) {
+    if (saved?.v !== CHECKPOINT_VERSION || !inIntRange(saved.time, 0, Number.MAX_SAFE_INTEGER / 2)
+        || !Array.isArray(saved.bots) || saved.bots.length > BOT_PROFILES.length
+        || !Array.isArray(saved.pickups) || saved.pickups.length > MAP.pickups.length
+        || [...this.players.values()].some(p => !p.bot)) return false;
+
+    this.time = saved.time;
+    this.players.clear();
+    this.shots = [];
+    this.events = [];
+    for (const b of saved.bots) {
+      if (!b || !inIntRange(b.slot, 0, this.config.botCount - 1) || !inIntRange(b.generation, 0, 1_000_000)
+          || !canOccupy(b.x, b.y) || !Number.isFinite(b.aim) || !Number.isFinite(b.angle)
+          || !inIntRange(b.kills, 0, 1_000_000) || !inIntRange(b.deaths, 0, 1_000_000)
+          || !inIntRange(b.bestStreak, 0, b.kills) || !inIntRange(b.streak, 0, b.bestStreak)
+          || !inIntRange(b.respawn, 0, CONFIG_SPEC.respawnMs.max)
+          || !inIntRange(b.hp, b.respawn ? 0 : 1, b.respawn ? 0 : MAX_HP)
+          || !inIntRange(b.shield, 0, b.respawn ? 0 : PHYSICS.spawnShieldMs)
+          || !inIntRange(b.boost, 0, b.respawn ? 0 : PHYSICS.boostMs)
+          || !inIntRange(b.cooldown, 0, 3000)) continue;
+      const id = botId(b.slot);
+      if (!this.players.has(id)) this.makePlayer(id, botProfile(b.slot, b.generation), b.slot, b);
+    }
+    for (const pad of this.pickups) {
+      const src = saved.pickups.find(p => p?.id === pad.id);
+      const max = pad.type === 'repair' ? PHYSICS.repairRespawnMs : PHYSICS.fluxRespawnMs;
+      pad.readyAt = src && inIntRange(src.readyIn, 0, max) ? this.time + src.readyIn : 0;
+    }
+    this.fillBots(); // Reconcile active config and slots left by disconnected humans.
+    this.events = []; // Restore isn't a burst of fresh spawns for clients.
+    return true;
   }
 }
