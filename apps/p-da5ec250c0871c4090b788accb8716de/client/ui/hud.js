@@ -28,8 +28,8 @@ const markup = `
       </div>
       <section class="fr-link fr-plate" aria-label="Arena connection" data-link="connecting">
         <div class="fr-link-status" role="status"><i aria-hidden="true"></i><span data-fr="linkText">Linking</span></div>
-        <div class="fr-link-metric" title="Human pilots"><strong data-fr="humans">–</strong><span> Pilots</span></div>
-        <div class="fr-link-metric fr-bot-count" title="Training opponents"><strong data-fr="bots">–</strong><span> Drones</span></div>
+        <div class="fr-link-metric" title="Human pilots"><strong data-fr="humans">–</strong><span data-fr="pilotLabel">Pilots</span></div>
+        <div class="fr-link-metric fr-bot-count" title="Training opponents"><strong data-fr="bots">–</strong><span data-fr="droneLabel">Drones</span></div>
         <div class="fr-link-metric fr-ping" title="Round-trip latency">${icon('signal')}<strong data-fr="ping">–</strong><span>ms</span></div>
       </section>
       <nav class="fr-tools" aria-label="Arena menus">
@@ -58,7 +58,7 @@ const markup = `
         <span class="fr-rig-state" data-fr="condition">Awaiting link</span>
       </div>
       <div class="fr-integrity" role="meter" aria-label="Rig integrity" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Awaiting link">
-        <div class="fr-integrity-label"><span>Integrity</span><strong data-fr="hp">–</strong><small>%</small></div>
+        <div class="fr-integrity-label"><span class="fr-hp-full">Integrity</span><span class="fr-hp-short" aria-hidden="true">HP</span><strong data-fr="hp">–</strong><small>%</small></div>
         <div class="fr-health-track" aria-hidden="true"><div class="fr-health-fill"></div></div>
       </div>
       <dl class="fr-stats">
@@ -242,10 +242,12 @@ export function createHud(root, actions, { map, attachPanels }) {
       put(ref.ping, '–');
       put(ref.humans, '–');
       put(ref.bots, '–');
+      put(ref.pilotLabel, 'Pilots');
+      put(ref.droneLabel, 'Drones');
       toast = undefined;
       showNotice();
       radar.update(null);
-      if (next !== 'connecting') put(ref.condition, 'Link lost');
+      put(ref.condition, next === 'connecting' ? 'Awaiting link' : 'Link lost');
     }
   }
 
@@ -308,6 +310,13 @@ export function createHud(root, actions, { map, attachPanels }) {
     }, 360);
   }
 
+  function dismissHints() {
+    if (shownHints && ref.hints.hidden) return;
+    shownHints = true;
+    win.clearTimeout(hintsTimer);
+    ref.hints.hidden = true;
+  }
+
   function update(frame) {
     if (!frame) return;
     const players = frame.players ?? [];
@@ -322,8 +331,11 @@ export function createHud(root, actions, { map, attachPanels }) {
 
     if (state === 'online') {
       const humans = players.reduce((total, p) => total + (p.bot ? 0 : 1), 0);
+      const drones = players.length - humans;
       put(ref.humans, humans);
-      put(ref.bots, players.length - humans);
+      put(ref.pilotLabel, humans === 1 ? 'Pilot' : 'Pilots');
+      put(ref.bots, drones);
+      put(ref.droneLabel, drones === 1 ? 'Drone' : 'Drones');
       put(ref.ping, Number.isFinite(frame.ping) && frame.ping >= 0 ? score(frame.ping) : '–');
     }
 
@@ -348,7 +360,7 @@ export function createHud(root, actions, { map, attachPanels }) {
     const condition = !me ? 'waiting' : down ? 'down' : hp <= 24 ? 'critical' : me.shield > 0 ? 'shield' : me.boost > 0 ? 'boost' : 'ready';
     const conditionText = { waiting: 'Awaiting link', down: 'Rebuilding', critical: 'Critical', shield: 'Shielded', boost: 'Overdrive', ready: 'Online' }[condition];
     put(ref.rigName, display?.name || 'Guest pilot');
-    put(ref.condition, state === 'online' || state === 'connecting' ? conditionText : 'Link lost');
+    put(ref.condition, state === 'online' ? conditionText : state === 'connecting' ? 'Awaiting link' : 'Link lost');
     put(ref.hp, me ? hp : '–');
     put(ref.tags, displayScore(me?.kills));
     put(ref.downs, displayScore(me?.deaths));
@@ -362,7 +374,7 @@ export function createHud(root, actions, { map, attachPanels }) {
     if (!shownHints && state === 'online' && me) {
       shownHints = true;
       ref.hints.hidden = false;
-      hintsTimer = win.setTimeout(() => { ref.hints.hidden = true; }, 7400);
+      hintsTimer = win.setTimeout(dismissHints, 7400);
     }
     for (const p of players) knownNames.set(p.id, playerName(p));
     if (state === 'online' && !down && toast?.tone === 'danger') toast = undefined;
@@ -384,6 +396,8 @@ export function createHud(root, actions, { map, attachPanels }) {
         else notify('Overdrive', 'Flux boost active', 'bolt', 'amber', 1);
       } else if (localId && event.id === localId && event.type === 'spawn' && toast?.tone === 'danger') {
         toast = undefined;
+      } else if (localId && event.id === localId && event.type === 'shot') {
+        dismissHints();
       } else if (localId && event.id === localId && event.type === 'hit' && frame.profile?.preferences?.shake !== false) hitPulse();
     }
     // Keep one previous snapshot's names available for tag events involving a departing pilot.
@@ -397,6 +411,7 @@ export function createHud(root, actions, { map, attachPanels }) {
   return {
     update,
     status: setStatus,
+    dismissHints,
     blocked: () => standings.open || panels.blocked(),
     dispose() {
       standings.removeEventListener('close', restoreStandingsFocus);

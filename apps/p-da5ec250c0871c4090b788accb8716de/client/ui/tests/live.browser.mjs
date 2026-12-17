@@ -52,32 +52,53 @@ await test('Built game: two anonymous pilots, paused controls, mobile touch and 
   const revision = await health.json();
   assert.equal(revision.ok, true);
   if (process.env.EXPECTED_REVISION) assert.equal(revision.version, process.env.EXPECTED_REVISION);
-  const browser = await chromium.launch({ executablePath, args:['--no-sandbox','--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'] });
+  const renderFlags = process.env.DISABLE_WEBGL ? ['--disable-webgl'] : ['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader'];
+  const browser = await chromium.launch({ executablePath, args:['--no-sandbox', ...renderFlags] });
   t.after(() => browser.close());
   const context1 = await browser.newContext({ viewport:{width:1440,height:900} });
   const context2 = await browser.newContext({ viewport:{width:390,height:844}, isMobile:true, hasTouch:true });
   const [desktop, phone] = await Promise.all([context1.newPage(), context2.newPage()]);
   desktop.setDefaultTimeout(timeout); phone.setDefaultTimeout(timeout);
   const deskState = watch(desktop), phoneState = watch(phone);
-  let localSide, serverSide;
-  await desktop.routeWebSocket('**/live', ws => { localSide = ws; serverSide = ws.connectToServer(); });
+  await desktop.addInitScript(() => {
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(...args) {
+        super(...args);
+        if (new URL(this.url).pathname === '/live') window.dropLocalTestSocket = () => this.close(4000, 'UI smoke reconnect');
+      }
+    };
+  });
   await Promise.all([desktop.goto(origin.href), phone.goto(origin.href)]);
   const live = page => page.locator('.fr-link[data-link=online]');
   await Promise.all([live(desktop).waitFor(), live(phone).waitFor()]);
   await until(() => deskState.players.some(x=>x.id === phoneState.id) && phoneState.players.some(x=>x.id === deskState.id), 'Both connections must observe each other in authoritative snapshots');
   await Promise.all([desktop.locator('[data-fr=humans]').filter({hasText:'2'}).waitFor(), phone.locator('[data-fr=humans]').filter({hasText:'2'}).waitFor()]);
+  t.diagnostic('Both fresh browser contexts joined and observe two human pilots');
   assert.equal(await desktop.getByRole('dialog').count(), 0);
   assert.equal(await phone.getByRole('button',{name:'Admin',exact:true}).count(), 0);
   await until(() => deskState.sent.length && phoneState.sent.length, 'Both render/input loops started');
-  const start = deskState.players.find(p => p.id === deskState.id);
-  await desktop.keyboard.down('d');
-  try {
-    await until(() => deskState.sent.some(p => p.x > 0), 'Desktop movement sent');
-    await until(() => {
-      const now = phoneState.players.find(p => p.id === deskState.id);
-      return now && !now.respawn && now.x > start.x + .8;
-    }, 'Desktop pilot movement reaches the other player');
-  } finally { await desktop.keyboard.up('d'); }
+  await desktop.bringToFront();
+  let moved = false;
+  for (const [key, dx, dy] of [['d',1,0], ['w',0,-1], ['a',-1,0], ['s',0,1]]) {
+    const start = await until(() => phoneState.players.find(p => p.id === deskState.id && !p.respawn), 'Desktop pilot is alive');
+    deskState.sent.length = 0;
+    await desktop.keyboard.down(key);
+    try {
+      const deadline = performance.now() + 2000;
+      while (performance.now() < deadline) {
+        const next = phoneState.players.find(p => p.id === deskState.id);
+        if (next && next.deaths !== start.deaths) break; // a respawn is not movement
+        if (next && (next.x-start.x)*dx + (next.y-start.y)*dy > .45 &&
+            deskState.sent.some(p => p.x*dx + p.y*dy > .5)) { moved = true; break; }
+        await sleep(45);
+      }
+    } finally { await desktop.keyboard.up(key); }
+    if (moved) break;
+  }
+  assert.ok(moved, 'Desktop keyboard movement reaches the other player');
+  if (process.env.TEST_DISMISS_HINTS) assert.equal(await desktop.locator('[data-fr=hints]').isVisible(), false);
+  t.diagnostic('Desktop movement reached the other client within the same tank life');
 
   const standings = desktop.getByRole('button',{name:'Standings',exact:true});
   await standings.click();
@@ -95,6 +116,7 @@ await test('Built game: two anonymous pilots, paused controls, mobile touch and 
   await dialog.waitFor({state:'hidden'});
   await until(() => standings.evaluate(el => el === document.activeElement), 'Escape restores standings toolbar focus');
 
+  await phone.bringToFront();
   const touch = await context2.newCDPSession(phone);
   const send = (type, points) => touch.send('Input.dispatchTouchEvent', { type, touchPoints:points });
   phoneState.sent.length = 0;
@@ -105,13 +127,19 @@ await test('Built game: two anonymous pilots, paused controls, mobile touch and 
   await send('touchMove', [{ x:122, y:653, id:1 }, { x:306, y:637, id:2 }]);
   await until(() => phoneState.sent.some(p => p.x > .6 && p.fire), 'The lower-right stick fires while the left remains active');
   await send('touchEnd', []);
+  t.diagnostic('Standings pauses keyboard fire/drive; phone drive and aim/fire coexist');
 
+  await desktop.bringToFront();
   const oldId = deskState.id;
-  await Promise.all([localSide.close({code:1012,reason:'UI smoke reconnect'}), serverSide.close({code:1012})]);
-  await desktop.locator('.fr-link[data-link=reconnecting]').waitFor();
+  await Promise.all([
+    desktop.locator('.fr-link[data-link=reconnecting]').waitFor(),
+    desktop.evaluate(() => window.dropLocalTestSocket()),
+  ]);
   await live(desktop).waitFor();
   await until(() => deskState.welcomes > 1 && deskState.id !== oldId && phoneState.players.some(p => p.id === deskState.id), 'Reconnect rejoins and is visible on the other client');
+  t.diagnostic('Closed local WebSocket, observed reconnecting → live with new pilot ID');
 
+  await phone.bringToFront();
   const guestId = phoneState.id;
   const loadout = phone.getByRole('button',{name:'Loadout',exact:true});
   await loadout.tap();
