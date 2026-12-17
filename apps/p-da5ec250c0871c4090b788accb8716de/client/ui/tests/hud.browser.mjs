@@ -53,6 +53,7 @@ const cases = [
   { name:'mobile portrait', width:390, height:844, touch:true },
   { name:'small mobile portrait', width:320, height:568, touch:true },
   { name:'mobile landscape', width:568, height:320, touch:true },
+  { name:'wide mobile landscape', width:844, height:390, touch:true },
 ];
 
 await test('Flux Ridge HUD in Chromium', async t => {
@@ -81,6 +82,32 @@ await test('Flux Ridge HUD in Chromium', async t => {
     assert.equal(await page.locator('.fr-link-status').textContent(), 'Linking');
     await page.evaluate(() => { hud.ui.status('online'); hud.ui.update(hud.frame); });
     await page.evaluate(() => document.fonts.ready);
+    const rect = selector => page.locator(selector).boundingBox();
+    const hints = await page.evaluate(() => {
+      const visible = selector => !!document.querySelector(selector).getClientRects().length;
+      const box = document.querySelector('.fr-hints').getBoundingClientRect().toJSON();
+      return {box,desktop:visible('.fr-hints-desktop'),touch:visible('.fr-hints-touch')};
+    });
+    assert.equal(hints.desktop, !touch);
+    assert.equal(hints.touch, !!touch);
+    if (touch && width > height) {
+      const rigCenter = {x:width/2-22, y:height/2-20, width:44, height:40};
+      assert.ok(!overlaps(hints.box, rigCenter), 'first-use hints keep the camera-centered rig visible');
+      const feedback = await page.evaluate(() => {
+        hud.ui.update({...hud.frame,events:[{type:'pickup',id:'me',kind:'flux'}]});
+        const blocks = ['.fr-hints','.fr-notice','.fr-brand','.fr-tools','.fr-link','.fr-rig','.fr-radar'];
+        const boxes = blocks.map(selector => [selector,document.querySelector(selector).getBoundingClientRect().toJSON()]);
+        hud.ui.status('connecting'); hud.ui.status('online'); hud.ui.update(hud.frame);
+        return boxes;
+      });
+      for (const [panel,bounds] of feedback.slice(0,2)) {
+        assert.ok(bounds.width && bounds.height, `${panel} remains visible`);
+        assert.ok(!overlaps(bounds, rigCenter), `${panel} keeps the centered rig clear even when feedback and hints coexist`);
+        for (const [header,headerBounds] of feedback.slice(2)) {
+          assert.ok(!overlaps(bounds, headerBounds), `${panel} leaves the visible ${header} unobscured`);
+        }
+      }
+    }
     assert.equal(await page.locator('.fr-link-status').textContent(), 'Live');
     assert.equal(await page.locator('[data-fr=ping]').textContent(), '32');
     assert.equal(await page.locator('[data-fr=pilotLabel]').textContent(), 'Pilots');
@@ -115,22 +142,16 @@ await test('Flux Ridge HUD in Chromium', async t => {
     await page.evaluate(() => { hud.hardware.section = null; });
     await page.evaluate(() => hud.ui.update({...hud.frame,session:{admin:true,profile:hud.frame.profile}}));
     assert.equal(await page.getByRole('button',{name:'Admin',exact:true}).isVisible(), true);
-    const rect = selector => page.locator(selector).boundingBox();
     assert.ok(!overlaps(await rect('.fr-brand'),await rect('.fr-tools')), 'full admin toolbar fits alongside the wordmark');
     assert.ok(!overlaps(await rect('.fr-link'),await rect('.fr-tools')), 'link readings do not intersect the toolbar');
     if (touch) {
-      assert.equal(await page.locator('.fr-hints-touch').isVisible(), true);
-      assert.equal(await page.locator('.fr-hints-desktop').isVisible(), false);
       const nonTouch = await page.evaluate(() => [[.25,.7],[.75,.7],[.2,.9],[.8,.9]].map(([x,y])=>document.elementFromPoint(innerWidth*x,innerHeight*y).id));
       assert.deepEqual(nonTouch,['arena','arena','arena','arena']);
       for (const selector of ['.fr-tools','.fr-rig','.fr-radar','.fr-hints']) {
-        const b = await rect(selector);
+        const b = selector === '.fr-hints' ? hints.box : await rect(selector);
         assert.ok(b.y+b.height<=height*.6, `${selector} does not enter the mobile control area (bottom: ${b.y+b.height})`);
         assert.ok(b.x >= (width>height?28:10) && b.x+b.width <= width-(width>height?24:10), `${selector} remains inside the safe width`);
       }
-    } else {
-      assert.equal(await page.locator('.fr-hints-desktop').isVisible(), true);
-      assert.equal(await page.locator('.fr-hints-touch').isVisible(), false);
     }
     await page.evaluate(() => {
       hud.ui.dismissHints();
