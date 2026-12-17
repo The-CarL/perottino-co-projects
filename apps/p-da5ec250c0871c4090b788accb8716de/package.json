@@ -16,6 +16,7 @@
     "@aws-sdk/client-dynamodb": "3.1192.0",
     "@aws-sdk/lib-dynamodb": "3.1192.0",
     "aws-jwt-verify": "5.2.1",
+    "fflate": "0.8.4",
     "three": "0.187.0",
     "ws": "8.23.3"
   },

@@ -18,3 +18,6 @@ Each owner pushes their branch; Kai Marin integrates into main incl package.json
 
 ## Inez (ops)
 `npm ci && npm run build` then deploy whole dist/ as /app (server.mjs loads runtime.cjs bundled all dependencies, public/); cwd /app. Port 8080 GET /healthz incl version from RELEASE_SHA env full git SHA. WebSocket /live single task, origin checks. Set NODE_ENV=production. Coordinate env identity lead. Single task stop old before new to avoid split. Document infra and releases in infra/.
+
+## Protocol v1
+Same-origin `/live` WebSocket. Send JSON `{type:'join',name,color}` within 5s (name,color optional and ignored for authenticated players). Server replies `{type:'welcome',id,config,profile,session}` with session null or {admin,profile}; config changes broadcast `{type:'config',config}`. Server simulation sends 15Hz binary zlib **raw deflate** frames (inflateRawSync → JSON.parse) with fields as `world.snapshot()` above, numbers rounded to 0.001. Client sends JSON `{type:'input',x,y,aim,fire}` (~30Hz while moving, minimum once per 250ms) and `{type:'ping',at:number}` echoed via `{type:'pong',at:number}`. See `server/service.js` for lifecycle, caps and shutdown. HTML canvas #arena and HUD #ui.
