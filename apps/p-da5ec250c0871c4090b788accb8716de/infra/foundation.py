@@ -48,9 +48,9 @@ def git(*args):
     return subprocess.check_output(['git', '-C', str(Path(__file__).resolve().parent), *args], text=True).strip()
 
 
-def provenance(sha):
+def provenance(sha, branch='main'):
     return {**BASE, 'perottino:product-id': PRODUCT, 'perottino:workload': SUFFIX,
-            'factory:commit': sha, 'factory:branch': 'main',
+            'factory:commit': sha, 'factory:branch': branch,
             'factory:author': git('show', '-s', '--format=%an', sha)}
 
 
