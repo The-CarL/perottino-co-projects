@@ -65,14 +65,16 @@ export const MAP = Object.freeze({
   entry: lock([
     start(65, 77, -0.28), start(119, 55, 2.86),
     start(62, 54, 0.38), start(122, 78, -2.76),
+    start(94, 44, Math.PI / 2), start(90, 88, -Math.PI / 2),
+    start(77, 71, -0.32), start(107, 61, 2.82),
   ]),
   spawns: lock([
     start(60, 69, 0), start(124, 63, Math.PI),
     start(94, 38, 1.57), start(90, 94, -1.57),
-    start(57, 100, -0.75), start(127, 32, 2.39),
+    start(53, 100, -0.75), start(131, 32, 2.39),
     start(39, 52, 0.18), start(145, 80, -2.96),
     start(29, 87, -0.31), start(155, 45, 2.83),
-    start(54, 22, 0.86), start(130, 110, -2.28),
+    start(56, 22, 0.86), start(128, 110, -2.28),
     start(18, 66, 0), start(166, 66, Math.PI),
     start(29, 18, 0.63), start(155, 114, -2.51),
   ]),
@@ -131,9 +133,11 @@ export function sanitizeConfig(config = {}, defaults = DEFAULT_CONFIG) {
 export function canOccupy(x, y, radius = TANK_RADIUS) {
   if (!Number.isFinite(x) || !Number.isFinite(y) || x < radius || y < radius || x > MAP.width - radius || y > MAP.height - radius) return false;
   for (const o of MAP.obstacles) {
-    const dx = Math.max(0, Math.abs(x - o.x) - o.w / 2);
-    const dy = Math.max(0, Math.abs(y - o.y) - o.h / 2);
-    if (dx * dx + dy * dy < radius * radius) return false;
+    const dx = Math.abs(x - o.x) - o.w / 2;
+    if (dx >= radius) continue;
+    const dy = Math.abs(y - o.y) - o.h / 2;
+    if (dy >= radius) continue;
+    if (Math.max(0, dx) ** 2 + Math.max(0, dy) ** 2 < radius * radius) return false;
   }
   return true;
 }
@@ -142,16 +146,14 @@ export function canOccupy(x, y, radius = TANK_RADIUS) {
 export function segmentBoxTime(x, y, dx, dy, box, pad = 0) {
   const left = box.x - box.w / 2 - pad, right = box.x + box.w / 2 + pad;
   const top = box.y - box.h / 2 - pad, bottom = box.y + box.h / 2 + pad;
+  if (Math.max(x, x + dx) < left || Math.min(x, x + dx) > right
+      || Math.max(y, y + dy) < top || Math.min(y, y + dy) > bottom) return Infinity;
   let a = 0, b = 1;
-  if (dx === 0) {
-    if (x < left || x > right) return Infinity;
-  } else {
+  if (dx !== 0) {
     const u = (left - x) / dx, v = (right - x) / dx;
     a = Math.max(a, Math.min(u, v)); b = Math.min(b, Math.max(u, v));
   }
-  if (dy === 0) {
-    if (y < top || y > bottom) return Infinity;
-  } else {
+  if (dy !== 0) {
     const u = (top - y) / dy, v = (bottom - y) / dy;
     a = Math.max(a, Math.min(u, v)); b = Math.min(b, Math.max(u, v));
   }
