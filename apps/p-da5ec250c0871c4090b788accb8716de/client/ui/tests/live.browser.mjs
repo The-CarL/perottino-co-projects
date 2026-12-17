@@ -46,7 +46,7 @@ function watch(page) {
   return state;
 }
 
-await test('Built game: two anonymous pilots, paused controls, mobile touch and link recovery', async t => {
+await test('Built game: two anonymous pilots, paused controls, mobile touch and link recovery', {timeout:180_000}, async t => {
   const health = await fetch(new URL('/healthz', origin));
   assert.equal(health.status, 200);
   const revision = await health.json();
@@ -165,11 +165,23 @@ await test('Built game: two anonymous pilots, paused controls, mobile touch and 
   await settings.tap();
   assert.equal(await preferences.getByRole('checkbox',{name:'Screen shake'}).isChecked(), false);
   await preferences.getByRole('button',{name:'Close panel'}).tap();
+  t.diagnostic('Guest livery/name replicated; guest name and screen shake preference survived reload');
 
-  if (process.env.SCREENSHOT_DIR) {
-    await Promise.all([desktop.screenshot({path:`${process.env.SCREENSHOT_DIR}/desktop.png`}), phone.screenshot({path:`${process.env.SCREENSHOT_DIR}/mobile.png`})]);
-  }
   assert.deepEqual(deskState.errors, []);
   assert.deepEqual(phoneState.errors, []);
+  if (process.env.DISABLE_WEBGL) {
+    assert.equal(deskState.mode, '2d');
+    assert.equal(phoneState.mode, '2d');
+  }
   t.diagnostic(`Local health revision ${revision.version}; renderer telemetry desktop=${deskState.mode ?? 'not yet sampled'}, mobile=${phoneState.mode ?? 'not yet sampled'}`);
+  if (process.env.SCREENSHOT_DIR) {
+    for (const [name, page] of [['mobile',phone], ['desktop',desktop]]) {
+      try {
+        await page.bringToFront();
+        await page.screenshot({path:`${process.env.SCREENSHOT_DIR}/${name}.png`,timeout:18_000});
+      } catch {
+        t.diagnostic(`Could not capture optional ${name} evidence image`);
+      }
+    }
+  }
 });
