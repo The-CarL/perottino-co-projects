@@ -66,6 +66,7 @@ function makePickupModels(scene, simple) {
       const crossB = new T.Mesh(crossGeo,neon.repair); crossB.rotation.y = Math.PI / 2;
       carrier.add(crossA,crossB);
     } else {
+      const outline = circle(1.26,.18,0x22413f); outline.position.y = .051; base.add(outline);
       const ring = circle(.82,.1,0xffb262,.88); ring.rotation.x = Math.PI / 7; carrier.add(ring);
     }
     models.set(p.id,{carrier,gem});

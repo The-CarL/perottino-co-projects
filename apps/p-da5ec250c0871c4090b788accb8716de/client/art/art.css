@@ -24,12 +24,15 @@
 .flux-label__name {
   overflow: hidden;
   max-width: 100%;
-  padding-inline: 4px;
+  padding: 2px 5px;
+  background: #152f36dc;
+  border-radius: 4px;
   color: #fffaf0;
   white-space: nowrap;
   text-overflow: ellipsis;
   text-shadow: 0 1px 1px #142c31, 0 0 3px #142c31, 0 0 7px #142c31;
 }
+.flux-label[data-own='true'] { z-index: 1; }
 .flux-label__meter {
   width: 36px;
   height: 4px;
