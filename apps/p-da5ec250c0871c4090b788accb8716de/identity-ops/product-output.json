@@ -1,0 +1,12 @@
+{
+  "id": "p-da5ec250c0871c4090b788accb8716de",
+  "origin": "https://game.apps.co.carloperottino.com",
+  "customerAuth": {
+    "ClientId": "138jsgqmgj7amtiqnk3njnvvn9",
+    "LoginOrigin": "https://perottino-co-dev-6d6d0493.auth.us-east-1.amazoncognito.com",
+    "Issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_H2xi564Pq",
+    "CallbackUrl": "https://game.apps.co.carloperottino.com/auth/callback",
+    "LogoutUrl": "https://game.apps.co.carloperottino.com/",
+    "GoogleEnabled": "false"
+  }
+}

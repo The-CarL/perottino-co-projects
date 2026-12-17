@@ -1,0 +1,1 @@
+{"name":"flux-ridge-identity-ops","private":true,"type":"module","dependencies":{"@aws-sdk/client-secrets-manager":"3.1192.0"}}
