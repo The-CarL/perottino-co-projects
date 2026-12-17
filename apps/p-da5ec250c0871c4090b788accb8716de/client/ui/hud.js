@@ -5,7 +5,7 @@ const CONNECTION = {
   connecting: ['Linking', 'Joining the arena'],
   online: ['Live', 'Connected to the arena'],
   reconnecting: ['Reconnecting', 'Re-establishing arena link'],
-  full: ['Arena full', 'Reconnect when a slot opens'],
+  full: ['Arena full', 'Waiting for an open slot'],
   offline: ['Offline', 'Arena link unavailable'],
 };
 
@@ -215,6 +215,9 @@ export function createHud(root, actions, { map, attachPanels }) {
       standings.showModal();
       standingsTable();
     } else if (!standings.open) {
+      // Safari does not always focus a clicked button; give the drawer a
+      // dependable caller to restore on dismissal.
+      opener.focus({ preventScroll: true });
       panels.open(section);
     }
   }
