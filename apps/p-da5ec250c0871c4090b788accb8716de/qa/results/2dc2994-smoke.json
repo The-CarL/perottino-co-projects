@@ -1,0 +1,109 @@
+{
+  "utc": "2026-12-17T13:40:37.815Z",
+  "expectedSha": "2dc2994eb1f92cf2873bf05234757ae166ac150f",
+  "origin": "http://127.0.0.1:18082",
+  "force2D": false,
+  "light": true,
+  "checks": [
+    {
+      "label": "expected built revision /healthz",
+      "outcome": "pass",
+      "ms": 502
+    },
+    {
+      "label": "desktop enters arena as guest without click",
+      "outcome": "pass",
+      "ms": 4293,
+      "entryMs": 4292,
+      "renderer": "2d"
+    },
+    {
+      "label": "mobile enters arena as independent guest without click",
+      "outcome": "pass",
+      "ms": 13395,
+      "entryMs": 13395,
+      "renderer": "2d"
+    },
+    {
+      "label": "both guests coexist in an active shared arena with bots",
+      "outcome": "pass",
+      "ms": 2001
+    },
+    {
+      "label": "desktop WASD changes position for the mobile peer",
+      "outcome": "pass",
+      "ms": 1894,
+      "key": "KeyD",
+      "selfUnits": 1.65,
+      "peerUnits": 1.65
+    },
+    {
+      "label": "desktop arrows change position for the mobile peer",
+      "outcome": "pass",
+      "ms": 801,
+      "key": "ArrowRight",
+      "selfUnits": 2.2,
+      "peerUnits": 2.2
+    },
+    {
+      "label": "desktop aims with mouse and fires with Space",
+      "outcome": "pass",
+      "ms": 12393
+    },
+    {
+      "label": "desktop fires with primary pointer and stops when released",
+      "outcome": "pass",
+      "ms": 8395
+    },
+    {
+      "label": "keyboard opens live standings, pauses driving, and Escape returns focus",
+      "outcome": "pass",
+      "ms": 12907
+    },
+    {
+      "label": "real two-contact portrait touch moves, aims, fires and releases across peers",
+      "outcome": "pass",
+      "ms": 7297,
+      "peerUnits": 2.2
+    },
+    {
+      "label": "compact 320px portrait fits the arena without horizontal overflow",
+      "outcome": "pass",
+      "ms": 897
+    },
+    {
+      "label": "rotation keeps the arena fitted and both touch controls playable",
+      "outcome": "pass",
+      "ms": 4606,
+      "peerUnits": 2.2
+    },
+    {
+      "label": "transport interruption recovers without reload or held input leaking",
+      "outcome": "pass",
+      "ms": 9195,
+      "retryDenied": 1,
+      "restoreMs": 2298
+    },
+    {
+      "label": "no uncaught exceptions, crashed views, missing required assets or unparseable wire frames",
+      "outcome": "pass",
+      "ms": 0
+    }
+  ],
+  "frameTiming": {
+    "desktop": {
+      "count": 30,
+      "medianMs": 100,
+      "p95Ms": 216.6
+    },
+    "mobile": {
+      "count": 39,
+      "medianMs": 100,
+      "p95Ms": 183.2
+    }
+  },
+  "captures": [],
+  "browser": "150.0.7871.100",
+  "verifiedSha": "2dc2994eb1f92cf2873bf05234757ae166ac150f",
+  "outcome": "pass"
+}

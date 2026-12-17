@@ -1,0 +1,28 @@
+{
+  "outcome": "pass",
+  "utc": "2026-12-17T13:48:39.001Z",
+  "product": "p-da5ec250c0871c4090b788accb8716de",
+  "origin": "https://game.apps.co.carloperottino.com",
+  "version": "58de27f0f1212cec733f2ef5649380d8a8c8488e",
+  "browser": "150.0.7871.100",
+  "profiles": "fresh guest desktop + Chromium touch emulation",
+  "desktop": {
+    "viewport": [
+      1024,
+      680
+    ],
+    "renderer": "2d",
+    "entryMs": 3699
+  },
+  "mobile": {
+    "viewport": [
+      390,
+      844
+    ],
+    "renderer": "2d",
+    "entryMs": 7303
+  },
+  "desktopToMobileUnits": 2.2,
+  "mobileToDesktopUnits": 2.2,
+  "matchingOrbsInBothDirections": true
+}

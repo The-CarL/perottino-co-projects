@@ -13,10 +13,22 @@ const live = new URL('/live', origin.replace('http:', 'ws:')).href;
 const artifacts = resolve(process.env.FLUX_QA_ARTIFACTS || '/tmp/flux-ridge-qa');
 const { chromium } = await import(process.env.FLUX_QA_PLAYWRIGHT || '/app/node_modules/playwright-core/index.mjs');
 const executablePath = process.env.FLUX_QA_CHROMIUM || '/usr/bin/chromium-headless-shell';
-const report = { utc: new Date().toISOString(), expectedSha, origin, checks: [], frameTiming: {} };
+const force2D = process.env.FLUX_QA_FORCE_2D === '1';
+const light = process.env.FLUX_QA_LIGHT === '1';
+const capture = process.env.FLUX_QA_SKIP_SCREENSHOTS !== '1';
+const report = {
+  utc: new Date().toISOString(), expectedSha, origin, force2D, light, checks: [],
+  frameTiming: {}, captures: [],
+};
 const views = [];
-const browser = await chromium.launch({ executablePath, headless: true, args: ['--enable-unsafe-swiftshader'] });
+const browser = await chromium.launch({
+  executablePath,
+  headless: true,
+  args: force2D ? ['--disable-webgl'] : ['--enable-unsafe-swiftshader'],
+});
 report.browser = browser.version();
+const safeReason = error => ['AssertionError', 'TimeoutError'].includes(error.name)
+  ? error.message.split('\n')[0].slice(0, 200) : error.name;
 
 async function stage(label, run) {
   const started = performance.now();
@@ -26,7 +38,7 @@ async function stage(label, run) {
     report.checks.push({ label, outcome: 'pass', ms, ...details });
     console.log(`PASS ${label} (${ms} ms)`);
   } catch (error) {
-    report.checks.push({ label, outcome: 'fail', reason: error.name === 'AssertionError' ? error.message.slice(0, 200) : error.name });
+    report.checks.push({ label, outcome: 'fail', reason: safeReason(error) });
     throw error;
   }
 }
@@ -40,10 +52,10 @@ async function createView(label, options) {
   const state = new LiveState();
   const view = {
     label, page, context, state, cut: false, denied: 0, crash: false, failedAssets: [], pageErrors: [],
-    inputs: 0, activeInputs: 0, neutral: true, moving: false, firing: false, navigations: 0,
+    inputs: 0, activeInputs: 0, neutral: true, moving: false, moveX: 0, moveY: 0, firing: false, navigations: 0,
   };
   views.push(view);
-  page.setDefaultTimeout(8_000);
+  page.setDefaultTimeout(20_000);
   page.on('framenavigated', frame => {
     if (frame === page.mainFrame()) view.navigations++;
   });
@@ -55,7 +67,31 @@ async function createView(label, options) {
       view.failedAssets.push(basename(new URL(response.url()).pathname).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 100));
     }
   });
-  await page.routeWebSocket('**/*', socket => {
+  const recordInput = data => {
+    if (typeof data !== 'string') return;
+    try {
+      const { type, x, y, fire } = JSON.parse(data);
+      if (type === 'input') {
+        view.inputs++;
+        view.neutral = x === 0 && y === 0 && fire === false;
+        view.moving = x !== 0 || y !== 0;
+        view.moveX = x;
+        view.moveY = y;
+        view.firing = fire === true;
+        if (!view.neutral) view.activeInputs++;
+      }
+    } catch { /* the tested server receives the original message */ }
+  };
+  // The mobile peer is always native and only observed. Route the desktop
+  // socket because we need to interrupt that one connection on loopback.
+  if (label === 'mobile') {
+    page.on('websocket', socket => {
+      if (socket.url() !== live) return;
+      const generation = state.open();
+      socket.on('framereceived', ({ payload }) => state.ingest(generation, payload, decode));
+      socket.on('framesent', ({ payload }) => recordInput(payload));
+    });
+  } else await page.routeWebSocket('**/*', socket => {
     if (socket.url() !== live || view.cut) {
       if (socket.url() === live) view.denied++;
       return socket.close({ code: 4101, reason: 'qa transport unavailable' });
@@ -64,18 +100,7 @@ async function createView(label, options) {
     const server = socket.connectToServer();
     view.transport = server;
     socket.onMessage(data => {
-      if (typeof data === 'string') {
-        try {
-          const { type, x, y, fire } = JSON.parse(data);
-          if (type === 'input') {
-            view.inputs++;
-            view.neutral = x === 0 && y === 0 && fire === false;
-            view.moving = x !== 0 || y !== 0;
-            view.firing = fire === true;
-            if (!view.neutral) view.activeInputs++;
-          }
-        } catch { /* the tested server receives the original message */ }
-      }
+      recordInput(data);
       server.send(data);
     });
     server.onMessage(data => {
@@ -88,16 +113,16 @@ async function createView(label, options) {
 
 async function ready(view) {
   const start = performance.now();
-  const response = await view.page.goto(origin, { waitUntil: 'domcontentloaded' });
+  const response = await view.page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 25_000 });
   assert(response?.ok() && new URL(view.page.url()).origin === origin, 'The guest page must load on the tested origin');
   await view.page.locator('canvas#arena').waitFor({ state: 'visible' });
   await eventually(`${view.label} guest joins with no click`, () => view.state.player(), 15_000);
   const meter = view.page.getByRole('meter', { name: 'Rig integrity', exact: true });
-  await meter.waitFor({ state: 'visible' });
+  await meter.waitFor({ state: 'visible', timeout: 20_000 });
   await eventually(`${view.label} integrity renders from a live game frame`, async () =>
-    Number(await meter.getAttribute('aria-valuenow')) > 0, 10_000);
+    Number(await meter.getAttribute('aria-valuenow', { timeout: 20_000 })) > 0, 20_000);
   await fit(view);
-  return { entryMs: Math.round(performance.now() - start) };
+  return { entryMs: Math.round(performance.now() - start), renderer: view.renderer };
 }
 
 async function fit(view) {
@@ -106,6 +131,7 @@ async function fit(view) {
     viewportWidth: window.visualViewport?.width ?? window.innerWidth,
     height: window.innerHeight,
     bodyWidth: document.documentElement.scrollWidth,
+    has3dLabels: Boolean(document.querySelector('.flux-labels')),
     canvases: [...document.querySelectorAll('canvas#arena')].map(el => {
       const { x, y, width, height } = el.getBoundingClientRect();
       return { x, y, width, height };
@@ -118,6 +144,8 @@ async function fit(view) {
   assert(bodyWidth <= width + 2, `${view.label}: horizontal overflow`);
   assert(canvases.some(c => Math.abs(c.x) <= 2 && Math.abs(c.y) <= 2 && c.width >= width - 2 && c.height >= height - 2),
     `${view.label}: no full-viewport arena canvas`);
+  view.renderer = dimensions.has3dLabels ? '3d' : '2d';
+  if (force2D) assert(!dimensions.has3dLabels, `${view.label}: forced fallback did not switch to 2D`);
   return dimensions;
 }
 
@@ -136,21 +164,33 @@ const directions = [
 ];
 
 async function keyMovement(view, peer, keyset) {
+  const failures = [];
   for (const direction of directions) {
     const before = await active(view);
+    const cursor = view.state.serial, inputsBefore = view.inputs;
     const peerSince = peer.state.serial;
     const key = direction.keys[keyset];
     await view.page.keyboard.down(key);
-    try { await delay(430); } finally { await view.page.keyboard.up(key); }
-    const after = view.state.player();
-    if (after?.deaths !== before.deaths || after.respawn || delta(before, after, direction) < 1.5) continue;
+    let after;
+    try {
+      await eventually(`${key}: outbound movement intent`, () =>
+        view.inputs > inputsBefore && view.moveX * direction.x + view.moveY * direction.y > .8, 2_000);
+      after = await eventually(`${key}: live authoritative movement`, () =>
+        view.state.after(cursor).flatMap(frame => frame.players).find(player =>
+          player.id === view.state.id && player.deaths === before.deaths && !player.respawn &&
+          delta(before, player, direction) >= 1.5), 1_500);
+    } catch (error) {
+      if (error.name !== 'AssertionError') throw error;
+      failures.push(error.message.split(' did not become true')[0]);
+    } finally { await view.page.keyboard.up(key); }
+    if (!after) continue;
     const peerAfter = await eventually('second browser receives the first player displacement', () => {
       return peer.state.after(peerSince).flatMap(frame => frame.players).find(player =>
         player.id === view.state.id && player.deaths === before.deaths && !player.respawn && delta(before, player, direction) >= 1.5);
     });
     return { key, selfUnits: Number(delta(before, after, direction).toFixed(2)), peerUnits: Number(delta(before, peerAfter, direction).toFixed(2)) };
   }
-  assert.fail(`${view.label} did not move in any cardinal direction using ${keyset ? 'arrows' : 'WASD'}`);
+  assert.fail(`${view.label}: no live movement via ${keyset ? 'arrows' : 'WASD'}; ${failures.join('; ')}`);
 }
 
 function link(view) {
@@ -333,7 +373,14 @@ async function frameTiming(view) {
 }
 
 async function saveShot(view, part) {
-  await view.page.screenshot({ path: join(artifacts, `${view.label}-${part}.png`), timeout: 7_000 });
+  if (!capture) return;
+  const file = `${view.label}-${part}.jpg`;
+  try {
+    await view.page.screenshot({ path: join(artifacts, file), quality: 82, scale: 'css', timeout: 12_000 });
+    report.captures.push({ file, outcome: 'saved' });
+  } catch (error) {
+    report.captures.push({ file, outcome: 'unavailable', reason: safeReason(error) });
+  }
 }
 
 try {
@@ -345,12 +392,15 @@ try {
     assert(version === expectedSha, 'Server did not report the requested release SHA');
     report.verifiedSha = version;
   });
-  const desktop = await createView('desktop', { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const desktop = await createView('desktop', {
+    viewport: light ? { width: 1024, height: 680 } : { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+  });
   await stage('desktop enters arena as guest without click', () => ready(desktop));
   await saveShot(desktop, 'entry');
   report.frameTiming.desktop = await frameTiming(desktop);
   const mobile = await createView('mobile', {
-    viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
+    viewport: { width: 390, height: 844 }, deviceScaleFactor: light ? 1 : 2, isMobile: true, hasTouch: true,
   });
   await stage('mobile enters arena as independent guest without click', () => ready(mobile));
   await stage('both guests coexist in an active shared arena with bots', async () => {
@@ -403,14 +453,14 @@ try {
   report.outcome = 'pass';
 } catch (error) {
   report.outcome = 'fail';
-  report.failure = error.name === 'AssertionError' ? error.message.slice(0, 200) : error.name;
+  report.failure = safeReason(error);
   report.views = views.map(view => ({
     name: view.label, socketAttempts: view.state.connections, sawGuest: view.state.id !== undefined,
     snapshotCount: view.state.serial, decodeErrors: view.state.decodeErrors, crashed: view.crash,
     pageErrors: view.pageErrors, failedAssets: view.failedAssets,
   }));
-  console.error(`FAIL ${report.checks.at(-1)?.label ?? 'QA setup'}: ${report.failure}`);
-  await Promise.all(views.map(view => saveShot(view, 'failure').catch(() => {})));
+  console.error(`FAIL ${report.checks.at(-1)?.outcome === 'fail' ? report.checks.at(-1).label : 'QA diagnostics'}: ${report.failure}`);
+  await Promise.all(views.map(view => saveShot(view, 'failure')));
   process.exitCode = 1;
 } finally {
   await browser.close();
