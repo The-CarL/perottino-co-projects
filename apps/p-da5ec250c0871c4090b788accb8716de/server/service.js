@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {randomBytes, randomInt} from 'node:crypto';
+import {randomBytes, randomInt, randomUUID} from 'node:crypto';
 import {deflateRawSync} from 'node:zlib';
 import {WebSocketServer,WebSocket} from 'ws';
 import {World} from './world.js';
@@ -33,7 +33,7 @@ export async function createService({identity,production=false,version='dev',fol
   const state=await identity.loadWorld();
   if(state) report('restore',{applied:world.restore(state),version});
   const sockets = new WebSocketServer({noServer:true,maxPayload:768,perMessageDeflate:false});
-  const clients = new Map(), pending = new Set();
+  const clients = new Map(), pending = new Set(), peers=new Map();
   const allowJoin = gate(30,60), allowApi = gate(90,180), allowWrite = gate(16,30);
   const metrics = {joins:0,accounts:0,disconnects:0,errors:0,throttled:0,bytes:0,drops:0,shots:0,eliminations:0};
   let last = {players:[]}, draining=false, changing=false, tickMs=0, peak=0;
@@ -97,11 +97,20 @@ export async function createService({identity,production=false,version='dev',fol
   server.on('upgrade',(req,socket,head)=>{
     socket.on('error',()=>socket.destroy());
     if(draining || req.url!=='/live' || !allowedOrigin(req,production)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-    if(!allowJoin(remote(req,production)) || sockets.clients.size>=MAX_PLAYERS+12) {
+    const ip=remote(req,production);
+    if((peers.get(ip)||0)>=12 || !allowJoin(ip) || sockets.clients.size>=MAX_PLAYERS+12) {
       metrics.throttled++; return socket.end('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
     }
-    sockets.handleUpgrade(req,socket,head,ws=>join(req,ws));
+    sockets.handleUpgrade(req,socket,head,ws=>{
+      peers.set(ip,(peers.get(ip)||0)+1);
+      ws.once('close',()=>{const n=peers.get(ip)-1;if(n)peers.set(ip,n);else peers.delete(ip);});
+      join(req,ws);
+    });
   });
+  function remove(c){
+    if(!clients.delete(c.id)) return;
+    flush(c);world.remove(c.id);metrics.disconnects++;
+  }
   // Keep snapshots anonymous. Only the server knows the mapping from random arena IDs to accounts.
   function join(req,ws) {
     const id='h'+randomBytes(5).toString('hex');
@@ -112,8 +121,7 @@ export async function createService({identity,production=false,version='dev',fol
     ws.on('error',()=>ws.terminate());
     ws.on('close',()=>{
       clearTimeout(timeout);
-      if(!clients.delete(id)) return;
-      world.remove(id); flush(client); metrics.disconnects++;
+      remove(client);
     });
     ws.on('pong',()=>{client.pong=true; client.ping=Math.max(0,Date.now()-client.lastPing);});
     ws.on('message',(data,binary)=>{
@@ -125,10 +133,13 @@ export async function createService({identity,production=false,version='dev',fol
         joining=true;
         identity.session(req).then(session=>{
           if(ws.readyState!==WebSocket.OPEN || draining) return;
+          if(session?.sub) for(const other of clients.values()) if(other.sub===session.sub){
+            remove(other);other.ws.close(4009,'Another tab took control');
+          }
           if(clients.size>=MAX_PLAYERS) return ws.close(4013,'Full');
           const profile=session?.profile||guest(packet,randomInt(1000,10000));
           world.add(id,{name:profile.name,color:profile.color});
-          client.started=Date.now(); client.sub=session?.sub;
+          client.active=client.started=Date.now(); client.sub=session?.sub;
           clients.set(id,client); clearTimeout(timeout);
           metrics.joins++; if(session) metrics.accounts++;
           send(ws,{type:'welcome',id,config,profile,version,session:session?{profile,admin:!!session.admin}:null});
@@ -144,17 +155,32 @@ export async function createService({identity,production=false,version='dev',fol
       }
       const input=packet.type==='input' && safeInput(packet);
       if(!input) return ws.close(1008);
+      if(input.x || input.y || input.fire) client.active=Date.now();
       world.input(id,input);
     });
   }
   function flush(c) {
     if(!c.sub) return;
-    const seconds=Math.max(0,Math.floor((Date.now()-c.started)/1000));
+    const seconds=Math.max(0,Math.floor((Math.min(c.active+60000,Date.now())-c.started)/1000));
+    const player=world.players.get(c.id);
+    if(player){c.kills=player.kills-(c.sentKills||0);c.deaths=player.deaths-(c.sentDeaths||0);c.best=player.bestStreak;}
     const delta={kills:c.kills,deaths:c.deaths,bestStreak:c.best,seconds};
     if(!seconds&&!c.kills&&!c.deaths) return;
-    c.started+=seconds*1000;c.kills=c.deaths=c.best=0;
-    // Serialize updates for a player. Do not replay an ambiguous additive write.
-    const task=(c.pending||Promise.resolve()).then(()=>identity.record(c.sub,delta))
+    c.started=Date.now()-Math.min(999,Date.now()-c.started-seconds*1000);
+    c.sentKills=player?.kills||0;c.sentDeaths=player?.deaths||0;
+    c.kills=c.deaths=c.best=0;
+    // Retries reuse an idempotency key. Read scores from the world before removal,
+    // never from the less frequent broadcasts (which may not have gone out yet).
+    const opId=randomUUID();
+    const task=(c.pending||Promise.resolve()).then(async()=>{
+      for(let attempt=0;;attempt++){
+        try{return await identity.record(c.sub,delta,opId);}
+        catch(err){
+          if(attempt>=2)throw err;
+          await new Promise(done=>setTimeout(done,100*4**attempt));
+        }
+      }
+    })
       .catch(err=>fail('record',err)).finally(()=>pending.delete(task));
     c.pending=task; pending.add(task);
   }
@@ -165,9 +191,6 @@ export async function createService({identity,production=false,version='dev',fol
       if(e.type==='shot') metrics.shots++;
       if(e.type!=='kill') continue;
       metrics.eliminations++;
-      const killer=clients.get(e.killer), victim=clients.get(e.victim);
-      if(killer) {killer.kills++; killer.best=Math.max(killer.best,e.streak||0);}
-      if(victim) {victim.deaths++;}
     }
     // One serialization and deflate per world update, not per recipient. No private fields.
     const bytes=deflateRawSync(JSON.stringify(last,(_,v)=>typeof v==='number'?Math.round(v*1000)/1000:v),{level:3});
@@ -191,6 +214,7 @@ export async function createService({identity,production=false,version='dev',fol
   },10);
   const heartbeat=setInterval(()=>{
     for(const c of clients.values()) {
+      if(Date.now()-c.active>180000){remove(c);c.ws.close(4008,'Idle');continue;}
       if(!c.pong) {c.ws.terminate();continue;}
       c.pong=false; c.lastPing=Date.now(); c.ws.ping();
       if(c.sub) {
@@ -214,7 +238,7 @@ export async function createService({identity,production=false,version='dev',fol
   async function shutdown() {
     draining=true;
     [ticker,heartbeat,monitor,checkpointTimer].forEach(clearInterval);
-    for(const c of clients.values()) flush(c);
+    for(const c of clients.values()) remove(c);
     for(const ws of sockets.clients) ws.terminate();
     sockets.close();
     persist();

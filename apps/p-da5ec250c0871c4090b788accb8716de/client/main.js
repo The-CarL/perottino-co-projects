@@ -18,7 +18,7 @@ let canvas=document.querySelector('#arena');
 const sound=effects();
 let version,profile,session,id,config,timeline,ws,retry,art,input;
 let failures=0,ping=0,connected=false,lastPacket=0,lastInput=0,uiEvents=[],lastUI=0,mode='3d';
-let rendering=false, metricsAt=performance.now(),frames=0;
+let asleep=false,rendering=false, metricsAt=performance.now(),frames=0;
 const ui=createUI(document.querySelector('#ui'),{
   api,signedIn:connect,signedOut:connect,
   profileChanged(next){if(!session)saveGuest(next);connect();},
@@ -55,7 +55,7 @@ function fallback() {
 }
 function transmit(value){if(ws?.readyState===WebSocket.OPEN && ws.bufferedAmount<8192)ws.send(JSON.stringify(value));}
 function connect() {
-  clearTimeout(retry);input?.clear();connected=false;
+  clearTimeout(retry);asleep=false;document.querySelector('#resume').hidden=true;input?.clear();connected=false;
   if(ws) {ws.onclose=ws.onmessage=ws.onopen=null;ws.close();}
   ui.status(failures?'reconnecting':'connecting');
   ws=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/live`);
@@ -65,7 +65,7 @@ function connect() {
     transmit({type:'join',name:typeof name==='string'?name.slice(0,16):undefined,color:typeof color==='string'?color.slice(0,7):undefined});
   };
   ws.onmessage=({data})=>{
-    const now=performance.now();lastPacket=now;
+    const now=performance.now();
     if(typeof data==='string') {
       const packet=JSON.parse(data);
       if(packet.type==='welcome') {
@@ -81,15 +81,27 @@ function connect() {
       const snapshot=JSON.parse(strFromU8(inflateSync(new Uint8Array(data))));
       const first=!timeline.me;
       timeline.accept(snapshot,now);
+      if(timeline.me)lastPacket=now;
       if(first&&timeline.me)input?.setAim(timeline.me.aim);
     }
   };
-  ws.onclose=e=>{
-    connected=false;failures++;input?.clear();
+  ws.onclose=disconnected;
+}
+function disconnected(e={}){
+    ws.onclose=ws.onmessage=ws.onopen=null;
+    connected=false;failures++;input?.clear();lastPacket=Infinity;
+    if(e.code===4008||e.code===4009){
+      asleep=true;
+      ui.status('offline');
+      const resume=document.querySelector('#resume');
+      resume.textContent=e.code===4009?'Playing elsewhere · Take control':'Idle · Tap to rejoin';
+      resume.hidden=false;
+      return;
+    }
     ui.status(e.code===4013?'full':navigator.onLine?'reconnecting':'offline');
     retry=setTimeout(connect,Math.min(7000,450*2**Math.min(4,failures-1))+Math.random()*400);
-  };
 }
+document.querySelector('#resume').onclick=connect;
 function pushInput(now=performance.now()) {
   if(!connected || !input || !timeline.me) return;
   lastInput=now;transmit({type:'input',...input.read()});
@@ -108,13 +120,13 @@ function animate(now) {
     ui.update({...frame,events:uiEvents});uiEvents=[];lastUI=now;
   }
 }
-window.addEventListener('online',()=>{if(!connected)connect();});
+window.addEventListener('online',()=>{if(!connected&&!asleep)connect();});
 window.addEventListener('pagehide',()=>{clearTimeout(retry);ws.onclose=null;ws.close();});
 window.addEventListener('pageshow',e=>{if(e.persisted)connect();});
 document.addEventListener('visibilitychange',()=>{pushInput();metricsAt=performance.now();frames=0;});
 setInterval(()=>{
   const now=performance.now();
-  if(now-lastPacket>9000&&ws.readyState<2)ws.close();
+  if(now-lastPacket>9000){disconnected();ws.close();}
   if(!connected) return;
   if(now-lastInput>120)pushInput(now);
   if(now-metricsAt>=5000 && !document.hidden) {

@@ -41,7 +41,7 @@ export function controls(canvas, blocked, activate) {
     const el=e.clientX<innerWidth/2?drive:aimStick;
     if([...pointers.values()].some(p=>p.el===el)) return;
     const p={el,x:e.clientX,y:e.clientY,dx:0,dy:0};
-    if(el===aimStick) {point(e);press=performance.now()+70;}
+
     pointers.set(e.pointerId,p);
     el.style.left=`${p.x}px`;el.style.top=`${p.y}px`;el.classList.add('active');idle();
   }
@@ -77,7 +77,7 @@ export function controls(canvas, blocked, activate) {
     let y=key('KeyS','ArrowDown')-key('KeyW','ArrowUp');
     let fire=mouse||keys.has('Space')||press>performance.now();
     for(const p of pointers.values()) {
-      if(p.el===aimStick) fire=true;
+      if(p.el===aimStick) fire=fire||Math.hypot(p.dx,p.dy)>6;
       else if(Math.hypot(p.dx,p.dy)>4){x=p.dx/32;y=p.dy/32;}
     }
     const len=Math.max(1,Math.hypot(x,y));
