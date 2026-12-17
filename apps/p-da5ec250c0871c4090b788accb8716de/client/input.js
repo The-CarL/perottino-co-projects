@@ -55,7 +55,7 @@ export function controls(canvas, blocked, activate, changed) {
   for(const event of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(event,up);
   canvas.addEventListener('pointermove',e=>{
     if(blocked()) return;
-    if(e.pointerType==='mouse') point(e);
+    if(e.pointerType==='mouse') {point(e);if(mouse||keys.has('Space'))changed();}
     else if(pointers.has(e.pointerId)) {drag(e,pointers.get(e.pointerId));changed();}
   });
   canvas.addEventListener('pointerleave',()=>{reticle.style.display='none';visible=false;});
@@ -71,7 +71,9 @@ export function controls(canvas, blocked, activate, changed) {
   window.addEventListener('blur',()=>{clear();changed();},{signal:abort.signal});document.addEventListener('visibilitychange',clear,{signal:abort.signal});idle();
   return {clear,dispose(){abort.abort();clear();},setProjection(scale){yScale=scale||1;},setAim(a){if(!visible&&!mobile)aim=a;},read(){
     const b=blocked()||document.hidden;
-    if(b!==hidden){hidden=b;layer.classList.toggle('hidden',b);clear();idle();}
+    // Only clear on the way into a menu. A new key/touch may have arrived
+    // between its close and the next frame on slow devices.
+    if(b!==hidden){hidden=b;layer.classList.toggle('hidden',b);if(b)clear();idle();}
     if(b) return {x:0,y:0,aim,fire:false};
     const key=(a,b)=>Number(keys.has(a)||keys.has(b));
     let x=key('KeyD','ArrowRight')-key('KeyA','ArrowLeft');

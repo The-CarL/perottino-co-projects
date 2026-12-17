@@ -60,5 +60,21 @@ await test('First drive dismisses onboarding and key release sends neutral input
   const drive = inputs.findIndex((input, i) => i >= beforeDrive && input.x > .8);
   assert.equal(await hints.isVisible(), false, 'Transmitting the first drive should dismiss visible onboarding before the next animation frame');
   await until(() => inputs.slice(drive + 1).some(({ x, y, fire }) => !x && !y && !fire), 'Neutral input was not transmitted after key release');
+  // Exercise the frame in which a modal closes. No intervening frame or
+  // keepalive should be required to re-arm controls. Synchronous DOM events
+  // here deliberately close and re-enter in one turn; the test above uses
+  // the real keyboard protocol.
+  await page.evaluate(() => document.querySelector('[data-fr-open=standings]').click());
+  await until(() => inputs.length > drive + 2, 'Keepalive stopped in standings');
+  await page.waitForFunction(() => document.querySelector('#inputs').classList.contains('hidden'), null, {polling: 25});
+  const afterMenu = inputs.length;
+  await page.evaluate(() => {
+    document.querySelector('.fr-close').click();
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA' }));
+  });
+  await until(() => inputs.slice(afterMenu).some(input => input.x < -.8), 'First key after closing standings was discarded');
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  const left = inputs.findIndex((input, i) => i >= afterMenu && input.x < -.8);
+  await until(() => inputs.slice(left + 1).some(input => !input.x && !input.y && !input.fire), 'Blur did not stop held input');
   t.diagnostic(`Local health ${version}: trusted keyboard drive and neutral release on the real socket; hints hidden with paint held`);
 });

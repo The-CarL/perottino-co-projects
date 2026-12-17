@@ -40,6 +40,10 @@
 .fr-vignette {
   background: linear-gradient(180deg, #0912188a 0%, #09121835 8%, transparent 23%, transparent 73%, #09121820 87%, #09121864 100%);
 }
+/* On sustained slow software paint, avoid blending a screen-sized gradient
+   over every frame. Cache the small static edge panels separately instead. */
+.fr-slow-paint ~ #ui .fr-vignette { display: none; }
+.fr-slow-paint ~ #ui :is(.fr-race, .fr-radar, .fr-rig, .fr-top > *, .fr-bottom) { will-change: transform; }
 .fr-hit-edge { opacity: 0; box-shadow: inset 0 0 36px 6px #bd433758; }
 .fr-hit-edge.fr-hit-active { animation: fr-edge-pulse 340ms ease-out both; }
 @keyframes fr-edge-pulse { from { opacity: 1; } to { opacity: 0; } }

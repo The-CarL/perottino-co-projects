@@ -633,6 +633,7 @@ export function createFlat(canvas) {
     // continually reallocate the canvas around a frame-rate threshold.
     slow = dt > .04 ? slow+1 : Math.max(0,slow-2);
     if (slow >= 20) {
+      canvas.classList.add('fr-slow-paint');
       pixels = Math.max(720000, Math.round(Math.min(pixels, canvas.width*canvas.height)*.65));
       slow = 0;
     }

@@ -21,7 +21,9 @@ export class Timeline {
     if(!this.me) return null;
     const {me,previous,current,at}=this;
     const delay=Math.max(35,Math.min(120,current.time-(previous?.time??current.time-67)));
-    const f=Math.min(1,(now-at)/delay);
+    // A delayed animation callback can carry a timestamp older than the
+    // latest socket event. Never extrapolate backwards past the prior sample.
+    const f=Math.max(0,Math.min(1,(now-at)/delay));
     const trail=this.trail;
     trail.push({at:now,input,dt});while(trail.length && trail[0].at<now-380) trail.shift();
     const soon={...me};
