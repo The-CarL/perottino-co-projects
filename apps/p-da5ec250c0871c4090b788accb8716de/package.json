@@ -18,5 +18,9 @@
     "aws-jwt-verify": "5.2.1",
     "three": "0.187.0",
     "ws": "8.23.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "vite": "8.4.4"
   }
 }
