@@ -15,8 +15,8 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from foundation import (BASE, HOST, LOG_GROUP, NAME, ORIGIN, PRODUCT, REGION, SUFFIX,
-                        AwsError, aws, aws_tags, check_tag_map, foundation, git, lower_map,
+from foundation import (BALANCER, BASE, CERT, HOST, LOG_GROUP, NAME, ORIGIN, PRODUCT, REGION, SUFFIX,
+                        AwsError, aws, aws_tags, check_tag_map, git, lower_map,
                         provenance, require_context, save, upper_map)
 
 APP = Path(__file__).resolve().parents[1]
@@ -33,6 +33,46 @@ def timestamp():
 
 def run(*cmd, **kwargs):
     return subprocess.run(cmd, check=True, **kwargs)
+
+
+def check_record(record):
+    account = aws('sts', 'get-caller-identity')['Account']
+    wanted = {'account': account, 'region': REGION, 'product': PRODUCT, 'origin': ORIGIN,
+              'name': NAME, 'balancerName': BALANCER, 'certificateArn': CERT}
+    if any(record.get(k) != v for k, v in wanted.items()):
+        raise RuntimeError('Deployment record does not belong to this product and region')
+
+
+def check_repository(record):
+    repo = f'arn:aws:ecr:{REGION}:{record["account"]}:repository/{NAME}'
+    if record['repositoryArn'] != repo:
+        raise RuntimeError('Mismatched repository ARN')
+    check_tag_map(upper_map(aws('ecr', 'list-tags-for-resource', resourceArn=repo)['tags']))
+    info, = aws('ecr', 'describe-repositories', repositoryNames=[NAME])['repositories']
+    if info['repositoryArn'] != repo or info['imageTagMutability'] != 'IMMUTABLE':
+        raise RuntimeError('ECR configuration no longer matches release policy')
+
+
+def check_alb_destination(record):
+    alb_arn = record['albArn']
+    tags, = aws('elbv2', 'describe-tags', ResourceArns=[alb_arn])['TagDescriptions']
+    check_tag_map(upper_map(tags['Tags']))
+    alb, = aws('elbv2', 'describe-load-balancers', LoadBalancerArns=[alb_arn])['LoadBalancers']
+    if (alb['DNSName'] != record['albDns'] or alb['VpcId'] != record['vpcId']
+        or alb['LoadBalancerName'] != BALANCER or alb['State']['Code'] != 'active'):
+        raise RuntimeError('DNS destination is not the expected active Flux Ridge ALB')
+
+
+def check_rollout_target(record):
+    check_alb_destination(record)
+    tg_arn = record['targetGroupArn']
+    tags, = aws('elbv2', 'describe-tags', ResourceArns=[tg_arn])['TagDescriptions']
+    check_tag_map(upper_map(tags['Tags']))
+    tg, = aws('elbv2', 'describe-target-groups', TargetGroupArns=[tg_arn])['TargetGroups']
+    if (tg['VpcId'] != record['vpcId'] or tg['LoadBalancerArns'] != [record['albArn']]
+        or tg['TargetGroupName'] != BALANCER or tg['TargetType'] != 'ip' or tg['Protocol'] != 'HTTP'
+        or tg['HealthCheckPath'] != '/healthz' or tg['Port'] != 8080):
+        raise RuntimeError('ECS target group does not match the Flux Ridge deployment record')
 
 
 def verify_revision(sha):
@@ -134,6 +174,7 @@ def push_archive(sha, registry, tool_dir):
 
 def stage(path, record, sha, handoff, output, tools):
     verify_revision(sha)
+    check_repository(record)
     table, auth, admin, refs = identity(record, handoff, output)
     existing = image_details(sha)
     releases = record.setdefault('releases', {})
@@ -203,16 +244,18 @@ def verify_definition(record, sha):
     return arn
 
 
-def service(record):
+def service(record, *, allow_propagation=False):
     arn = f'arn:aws:ecs:{REGION}:{record["account"]}:service/{NAME}/{NAME}'
     links = aws('ecs', 'list-services', cluster=NAME)['serviceArns']
     if arn not in links:
-        if 'serviceArn' in record:
+        if 'serviceArn' in record and not allow_propagation:
             raise RuntimeError('Recorded service is missing; inspect before any replacement')
         return None
     if record.get('serviceArn') != arn:
         raise RuntimeError('Named service exists outside the deployment record; will not adopt')
     items = aws('ecs', 'describe-services', cluster=NAME, services=[arn], include=['TAGS'])['services']
+    if not items and allow_propagation:
+        return None
     s, = items
     tags = lower_map(s['tags'])
     # application.ecs applies the mandatory installation tags, not caller-defined tags.
@@ -230,7 +273,7 @@ def service(record):
 def wait_for(record, arn, desired, sha):
     deadline = time.monotonic() + 360
     while time.monotonic() < deadline:
-        s = service(record)
+        s = service(record, allow_propagation=True)
         targets = aws('elbv2', 'describe-target-health', TargetGroupArn=record['targetGroupArn'])['TargetHealthDescriptions']
         if (s and s['taskDefinition'] == arn and s['desiredCount'] == desired and s['runningCount'] == desired
             and s['pendingCount'] == 0 and len(s['deployments']) == 1 and len(targets) == desired):
@@ -260,7 +303,10 @@ def ecs_change(path, record, arn, sha, count, operation):
         args.update(commit=sha, branch='main', author=git('show', '-s', '--format=%an', sha))
     record['lastEcsRequest'] = {'submittedAt': timestamp(), **args}
     save(path, record)
-    result = json.loads(run('employee', 'application.ecs', '-', input=json.dumps(args), text=True, capture_output=True).stdout)
+    proc = subprocess.run(['employee', 'application.ecs', '-'], input=json.dumps(args), text=True, capture_output=True)
+    if proc.returncode:
+        raise RuntimeError('ECS request did not return successfully: ' + (proc.stderr.strip() or proc.stdout.strip())[:800])
+    result = json.loads(proc.stdout)
     record['lastEcsReceipt'] = result
     save(path, record)
     print(json.dumps(result), flush=True)
@@ -274,26 +320,31 @@ def ecs_change(path, record, arn, sha, count, operation):
         save(path, record)
 
 
-def rollout(path, record, sha):
+def rollout(path, record, sha, *, restart=False):
     verify_revision(sha)
+    check_rollout_target(record)
     arn = verify_definition(record, sha)
     s = service(record)
     if not s:
+        if restart:
+            raise RuntimeError('Cannot restart an absent service')
         ecs_change(path, record, arn, sha, 1, 'create')
-    elif s['taskDefinition'] != arn and s['desiredCount']:
+    else:
         old_arn = s['taskDefinition']
         previous_matches = [h for h, r in record['releases'].items() if r.get('taskDefinitionArn') == old_arn]
-        if len(previous_matches) != 1:
-            raise RuntimeError('Deployed revision not in deployment history; refusing to modify it')
-        verify_definition(record, previous_matches[0])
-        ecs_change(path, record, old_arn, previous_matches[0], 0, 'update')
-        wait_for(record, old_arn, 0, previous_matches[0])
-        ecs_change(path, record, arn, sha, 1, 'update')
-    elif s['desiredCount'] == 0:
-        wait_for(record, s['taskDefinition'], 0, sha)
-        ecs_change(path, record, arn, sha, 1, 'update')
-    elif s['desiredCount'] != 1:
-        raise RuntimeError('Unexpected service desired count')
+        if len(previous_matches) != 1 or s['desiredCount'] not in (0, 1):
+            raise RuntimeError('Unexpected deployed revision/count; refusing to change the service')
+        previous_sha, = previous_matches
+        if restart and old_arn != arn:
+            raise RuntimeError('Restart must use the current deployed SHA')
+        replacement = old_arn != arn or restart
+        if old_arn != arn:
+            verify_definition(record, previous_sha)
+        if s['desiredCount'] and replacement:
+            ecs_change(path, record, old_arn, previous_sha, 0, 'update')
+        if replacement or not s['desiredCount']:
+            wait_for(record, old_arn, 0, previous_sha)
+            ecs_change(path, record, arn, sha, 1, 'update')
     verify(path, record, sha)
 
 
@@ -301,7 +352,9 @@ def verify(path, record, sha):
     arn = verify_definition(record, sha)
     task = wait_for(record, arn, 1, sha)
     run('node', APP / 'infra/https-check.mjs', sha, record['albDns'])
-    record.update(lastHealthySha=sha, lastHealthyTaskArn=task, lastHealthyAt=timestamp())
+    verified_at = timestamp()
+    record['releases'][sha].update(lastHealthyTaskArn=task, lastHealthyAt=verified_at)
+    record.update(lastHealthySha=sha, lastHealthyTaskArn=task, lastHealthyAt=verified_at)
     save(path, record)
     print(f'Healthy for {sha}: {task} (TLS check routed to the recorded ALB).')
 
@@ -316,6 +369,7 @@ def describe_dns():
 
 
 def publish(path, record, sha):
+    check_alb_destination(record)
     verify(path, record, sha)
     existing = describe_dns()
     if existing:
@@ -354,16 +408,21 @@ def main():
     p.add_argument('--refs', type=Path, help='Verified private JSON containing tableArn and adminSecretArn, not secret values')
     p.add_argument('--auth-output', type=Path, help='Verified single public product output JSON')
     p.add_argument('--tools', type=Path, help='Private directory provisioned by tools.mjs')
+    p.add_argument('--restart', action='store_true', help='rollout only: intentionally restart the exact deployed revision with a visible drain')
     args = p.parse_args()
+    if args.restart and args.operation != 'rollout':
+        p.error('--restart is valid with rollout only')
     require_context()
     record = json.loads(args.record.read_text())
-    record = foundation(args.record, record['foundationCommit'], verify=True)
+    check_record(record)
     if args.operation == 'stage':
         if not all([args.refs, args.auth_output, args.tools]):
             p.error('stage requires --refs, --auth-output and --tools')
         stage(args.record, record, args.sha, args.refs, args.auth_output, args.tools.resolve())
+    elif args.operation == 'rollout':
+        rollout(args.record, record, args.sha, restart=args.restart)
     else:
-        {'rollout': rollout, 'verify': verify, 'publish': publish}[args.operation](args.record, record, args.sha)
+        {'verify': verify, 'publish': publish}[args.operation](args.record, record, args.sha)
 
 
 if __name__ == '__main__':

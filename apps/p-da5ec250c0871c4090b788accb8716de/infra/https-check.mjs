@@ -30,6 +30,8 @@ if (version === 'check-unused' && !upstream) {
         agent: false, signal: AbortSignal.timeout(12_000),
         ...(upstream && { lookup: (_host, opts, cb) => lookup(upstream, opts, cb) }),
       }, res => {
+        const { authorized: caVerified } = res.socket;
+        const tls = res.socket.getProtocol();
         const bufs = [];
         let size = 0;
         res.on('data', b => {
@@ -40,7 +42,7 @@ if (version === 'check-unused' && !upstream) {
         res.on('error', reject);
         res.on('end', () => resolve({
           body: Buffer.concat(bufs).toString(), status: res.statusCode, type: res.headers['content-type'],
-          tls: res.socket.getProtocol(), caVerified: res.socket.authorized,
+          tls, caVerified,
         }));
       });
       req.on('error', reject);
