@@ -83,6 +83,8 @@ await test('Flux Ridge HUD in Chromium', async t => {
     await page.evaluate(() => document.fonts.ready);
     assert.equal(await page.locator('.fr-link-status').textContent(), 'Live');
     assert.equal(await page.locator('[data-fr=ping]').textContent(), '32');
+    assert.equal(await page.locator('[data-fr=pilotLabel]').textContent(), 'Pilots');
+    assert.equal(await page.locator('[data-fr=droneLabel]').textContent(), 'Drone');
     assert.equal(await page.getByRole('meter', {name:'Rig integrity'}).getAttribute('aria-valuenow'), '79');
     assert.equal(await page.locator('[data-fr=tags]').textContent(), '3');
     assert.equal(await page.locator('[data-fr=downs]').textContent(), '1');
@@ -129,6 +131,19 @@ await test('Flux Ridge HUD in Chromium', async t => {
     } else {
       assert.equal(await page.locator('.fr-hints-desktop').isVisible(), true);
       assert.equal(await page.locator('.fr-hints-touch').isVisible(), false);
+    }
+    await page.evaluate(() => {
+      hud.ui.dismissHints();
+      hud.ui.update({...hud.frame,players:[{...hud.pilot,hp:4},hud.frame.players[2]]});
+    });
+    assert.equal(await page.locator('[data-fr=hints]').isVisible(), false);
+    assert.equal(await page.locator('[data-fr=pilotLabel]').textContent(), 'Pilot');
+    assert.equal(await page.getByRole('meter', {name:'Rig integrity'}).getAttribute('aria-valuenow'), '4');
+    const fillFraction = await page.locator('.fr-health-fill').evaluate(fill => fill.getBoundingClientRect().width / fill.parentNode.getBoundingClientRect().width);
+    assert.ok(Math.abs(fillFraction-.04)<.002, `4% HP renders an actual 4% bar (measured ${fillFraction})`);
+    if (touch && width === 390) {
+      assert.ok((await rect('.fr-rig')).width <= 134, 'personal telemetry is compact at 390px');
+      assert.ok((await rect('.fr-radar')).width <= 106, 'radar is compact at 390px');
     }
     await page.evaluate(() => hud.ui.update({...hud.frame, me:{...hud.pilot,hp:0,respawn:1500},events:[{type:'kill',killer:'rival',victim:'me'}]}));
     assert.equal(await page.locator('[data-fr=noticeTitle]').textContent(), 'Rig down');
