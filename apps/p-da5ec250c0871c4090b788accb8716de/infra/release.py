@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -129,7 +130,7 @@ def image_details(sha):
         return None
 
 
-def push_archive(sha, registry, tool_dir):
+def push_archive(sha, registry, tool_dir, save_expected_digest):
     crane = tool_dir / 'crane'
     node_bin = tool_dir / f'node-v{NODE_VERSION}-linux-x64' / 'bin'
     with tempfile.TemporaryDirectory(prefix='flux-release-') as td:
@@ -144,7 +145,7 @@ def push_archive(sha, registry, tool_dir):
             raise RuntimeError('Use infra/tools.mjs to install pinned tools')
         prefix = f'apps/{PRODUCT}'
         with (tmp / 'source.tar').open('wb') as source:
-            run('git', '-C', APP, 'archive', '--format=tar', sha, '--', prefix, stdout=source)
+            run('git', '-C', git('rev-parse', '--show-toplevel'), 'archive', '--format=tar', sha, '--', prefix, stdout=source)
         run('tar', '-xf', tmp / 'source.tar', '-C', tmp)
         cwd = tmp / prefix
         run('npm', 'ci', '--no-fund', '--no-audit', cwd=cwd, env=env)
@@ -164,10 +165,15 @@ def push_archive(sha, registry, tool_dir):
             if p.wait():
                 raise RuntimeError('ECR login failed')
         image_tag = f'{registry}/{NAME}:{sha}'
+        image_tar = tmp / 'image.tar'
         run(crane, 'append', '--platform', 'linux/amd64', '--base', BASE_IMAGE,
-            '--new_layer', layer, '--new_tag', image_tag, env=env)
-        digest = run(crane, 'digest', image_tag, env=env, capture_output=True, text=True).stdout.strip()
-        if not re.fullmatch(r'sha256:[a-f0-9]{64}', digest) or image_details(sha)['imageDigest'] != digest:
+            '--new_layer', layer, '--new_tag', image_tag, '--output', image_tar, env=env)
+        digest = run(crane, 'digest', '--tarball', image_tar, env=env, capture_output=True, text=True).stdout.strip()
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}', digest):
+            raise RuntimeError('Could not compute the manifest digest before push')
+        save_expected_digest(digest)
+        run(crane, 'push', image_tar, image_tag, env=env)
+        if image_details(sha)['imageDigest'] != digest:
             raise RuntimeError('Published registry digest did not match ECR record')
         return digest
 
@@ -183,19 +189,27 @@ def stage(path, record, sha, handoff, output, tools):
         raise RuntimeError('This release was staged against different identity refs; create a new Git revision')
     row['identityRefs'] = refs
     registry = f'{record["account"]}.dkr.ecr.{REGION}.amazonaws.com'
-    if existing and row.get('imageDigest') != existing['imageDigest']:
-        raise RuntimeError('The immutable tag was not created by this record. Reconcile the registry with the original build before continuing.')
-    if not existing:
+    if existing:
+        if (row.get('imageDigest') or row.get('expectedImageDigest')) != existing['imageDigest']:
+            raise RuntimeError('Registry tag differs from the pre-push recorded manifest digest')
+        row['imageDigest'] = existing['imageDigest']
+        save(path, record)
+    else:
         row['baseImage'] = BASE_IMAGE
         row['buildStartedAt'] = timestamp()
         save(path, record)
-        row['imageDigest'] = push_archive(sha, registry, tools)
+        def expect_image(digest):
+            row['expectedImageDigest'] = digest
+            save(path, record)
+        row['imageDigest'] = push_archive(sha, registry, tools, expect_image)
         save(path, record)
     image = f'{registry}/{NAME}@{row["imageDigest"]}'
     if row.get('taskDefinitionArn'):
         verify_definition(record, sha)
         print(row['taskDefinitionArn'])
         return
+    if row.get('registrationStartedAt'):
+        raise RuntimeError('Previous task registration is unresolved. Reconcile the tagged task revision before retrying.')
     row['registrationStartedAt'] = timestamp()
     save(path, record)
     td = aws('ecs', 'register-task-definition', family=NAME, requiresCompatibilities=['FARGATE'],
@@ -278,7 +292,14 @@ def wait_for(record, arn, desired, sha):
         if (s and s['taskDefinition'] == arn and s['desiredCount'] == desired and s['runningCount'] == desired
             and s['pendingCount'] == 0 and len(s['deployments']) == 1 and len(targets) == desired):
             if not desired:
-                return
+                draining = record.get('drainingTaskArns', [])
+                if not draining:
+                    return
+                states = aws('ecs', 'describe-tasks', cluster=NAME, tasks=draining)['tasks']
+                if {t['taskArn'] for t in states if t['lastStatus'] == 'STOPPED'} == set(draining):
+                    return
+                time.sleep(3)
+                continue
             target, = targets
             if target['TargetHealth']['State'] == 'healthy':
                 ids = aws('ecs', 'list-tasks', cluster=NAME, serviceName=NAME, desiredStatus='RUNNING')['taskArns']
@@ -301,13 +322,15 @@ def ecs_change(path, record, arn, sha, count, operation):
             'targetGroupArn': record['targetGroupArn'], 'containerName': 'web', 'containerPort': 8080}
     if operation == 'create':
         args.update(commit=sha, branch='main', author=git('show', '-s', '--format=%an', sha))
-    record['lastEcsRequest'] = {'submittedAt': timestamp(), **args}
+    if record.get('pendingEcsRequest'):
+        raise RuntimeError('Previous ECS request is unresolved; reconcile the exact receipt and service first')
+    record['pendingEcsRequest'] = {'submittedAt': timestamp(), **args}
     save(path, record)
     proc = subprocess.run(['employee', 'application.ecs', '-'], input=json.dumps(args), text=True, capture_output=True)
     if proc.returncode:
         raise RuntimeError('ECS request did not return successfully: ' + (proc.stderr.strip() or proc.stdout.strip())[:800])
     result = json.loads(proc.stdout)
-    record['lastEcsReceipt'] = result
+    record['pendingEcsRequest']['receipt'] = result
     save(path, record)
     print(json.dumps(result), flush=True)
     if result.get('state') not in ('submitted', 'ready'):
@@ -317,7 +340,8 @@ def ecs_change(path, record, arn, sha, count, operation):
         raise RuntimeError('Unexpected service ARN in ECS receipt')
     if operation == 'create':
         record['serviceArn'] = arn
-        save(path, record)
+    record['lastEcsRequest'] = record.pop('pendingEcsRequest')
+    save(path, record)
 
 
 def rollout(path, record, sha, *, restart=False):
@@ -341,9 +365,18 @@ def rollout(path, record, sha, *, restart=False):
         if old_arn != arn:
             verify_definition(record, previous_sha)
         if s['desiredCount'] and replacement:
+            exiting = set(aws('ecs', 'list-tasks', cluster=NAME, serviceName=NAME, desiredStatus='RUNNING')['taskArns'])
+            known = record['releases'][previous_sha].get('lastHealthyTaskArn')
+            if known:
+                exiting.add(known)
+            if len(exiting) < s['runningCount']:
+                raise RuntimeError('Could not identify the old task(s) before draining')
+            record['drainingTaskArns'] = sorted(exiting)
+            save(path, record)
             ecs_change(path, record, old_arn, previous_sha, 0, 'update')
         if replacement or not s['desiredCount']:
             wait_for(record, old_arn, 0, previous_sha)
+            record.pop('drainingTaskArns', None)
             ecs_change(path, record, arn, sha, 1, 'update')
     verify(path, record, sha)
 
@@ -368,9 +401,18 @@ def describe_dns():
         raise
 
 
-def publish(path, record, sha):
+def wss_check(sha, tools, alb=None):
+    smoke = tools / 'smoke' / 'wss-check.mjs'
+    shutil.copyfile(APP / 'infra/wss-check.mjs', smoke)
+    node = tools / f'node-v{NODE_VERSION}-linux-x64' / 'bin/node'
+    env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+    run(node, smoke, sha, *((alb,) if alb else ()), env=env)
+
+
+def publish(path, record, sha, tools):
     check_alb_destination(record)
     verify(path, record, sha)
+    wss_check(sha, tools, record['albDns'])
     existing = describe_dns()
     if existing:
         if (existing['StackId'] != record.get('dnsStackId') or existing['RoleARN'] != DNS_ROLE
@@ -402,7 +444,7 @@ def publish(path, record, sha):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('operation', choices=['stage', 'rollout', 'verify', 'publish'])
+    p.add_argument('operation', choices=['stage', 'rollout', 'verify', 'publish', 'wss'])
     p.add_argument('record', type=Path)
     p.add_argument('sha')
     p.add_argument('--refs', type=Path, help='Verified private JSON containing tableArn and adminSecretArn, not secret values')
@@ -421,8 +463,16 @@ def main():
         stage(args.record, record, args.sha, args.refs, args.auth_output, args.tools.resolve())
     elif args.operation == 'rollout':
         rollout(args.record, record, args.sha, restart=args.restart)
+    elif args.operation == 'verify':
+        verify(args.record, record, args.sha)
     else:
-        {'verify': verify, 'publish': publish}[args.operation](args.record, record, args.sha)
+        if not args.tools:
+            p.error(f'{args.operation} requires --tools')
+        tools = args.tools.resolve()
+        if args.operation == 'publish':
+            publish(args.record, record, args.sha, tools)
+        else:
+            wss_check(args.sha, tools)
 
 
 if __name__ == '__main__':

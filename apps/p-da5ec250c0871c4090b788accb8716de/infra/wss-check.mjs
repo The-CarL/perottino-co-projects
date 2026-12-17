@@ -7,7 +7,8 @@ import WebSocket from 'ws';
 
 const origin = 'https://game.apps.co.carloperottino.com';
 const url = 'wss://' + new URL(origin).host + '/live';
-const [, , upstream] = process.argv;
+const [, , version, upstream] = process.argv;
+assert(/^[a-f0-9]{40}$/.test(version || ''), 'Usage: node infra/wss-check.mjs RELEASE_SHA [OWNED_ALB_DNS]');
 if (upstream) assert(/^[a-z0-9-]+\.us-east-1\.elb\.amazonaws\.com$/.test(upstream));
 const options = {
   handshakeTimeout: 8000, maxPayload: 1_000_000, perMessageDeflate: false,
@@ -49,9 +50,10 @@ async function join(label) {
   const welcome = message(ws, (data, binary) => !binary && data.type === 'welcome' && data);
   send(ws, { type: 'join', name: `QA-${label}-${id}` });
   const data = await welcome;
+  assert.equal(data.version, version, 'WebSocket welcome release SHA');
   assert.equal(data.session, null, 'Anonymous instant entry');
   assert.equal(data.profile.name, `QA-${label}-${id}`);
-  return { ws, id: data.id };
+  return { ws, id: data.id, botCount: data.config.botCount };
 }
 try {
   const cross = socket('https://example.invalid');
@@ -67,7 +69,8 @@ try {
     return binary && [a.id, b.id].every(id => data.players.some(p => p.id === id && !p.bot)) && data;
   }
   const [frame] = await Promise.all([message(a.ws, arena), message(b.ws, arena)]);
-  assert(frame.players.some(p => p.bot), 'Live bots present');
+  const bots = frame.players.some(p => p.bot);
+  if (a.botCount > 0) assert(bots, 'Live bots present when configured');
   const pong = message(a.ws, (data, binary) => !binary && data.type === 'pong' && data.at === 42 && data);
   send(a.ws, { type: 'ping', at: 42 });
   await pong;
@@ -82,7 +85,7 @@ try {
   await message(b.ws, (data, binary) => binary && data.players.some(p => p.id === c.id)
     && !data.players.some(p => p.id === a.id));
   console.log(JSON.stringify({ route: upstream ? 'ALB direct with production SNI' : 'public DNS',
-    wrongOrigin: denied, twoGuestsInSameArena: true, bots: true, pingPong: true,
+    version, wrongOrigin: denied, twoGuestsInSameArena: true, bots, pingPong: true,
     orbInputSeenByOtherGuest: true, guestRejoined: true }));
 } finally {
   for (const ws of sockets) ws.terminate();
