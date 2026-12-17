@@ -13,9 +13,15 @@ const LIVERIES = [
   ['Signal gold', '#ffd35c'], ['Afterglow pink', '#ff70aa'],
 ];
 const DEFAULT_PROFILE = { name: '', color: LIVERIES[0][1], preferences: { sound: true, shake: true } };
+const MILESTONES = [
+  ['first-tag', 'First tag', 'Tag 1 opponent.'],
+  ['ten-tags', 'Ten tags', 'Tag 10 opponents in total.'],
+  ['hot-streak', 'Hot streak', 'Reach a streak of 5 tags.'],
+  ['canyon-regular', 'Canyon regular', 'Spend 10 minutes in the arena.'],
+];
 // Public authentication origin pinned by the identity team's checked product output.
 const LOGIN_ORIGIN = 'https://perottino-co-dev-6d6d0493.auth.us-east-1.amazoncognito.com';
-const ACCOUNT_NAME = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,19}$/u;
+const ACCOUNT_NAME = /^[\p{L}\p{N}][\p{L}\p{N}\p{M} ._-]{0,19}$/u;
 const GUEST_NAME = /^[a-z0-9][a-z0-9 _-]{0,15}$/i;
 let nextId = 0;
 
@@ -74,11 +80,6 @@ function duration(seconds) {
   return hours ? `${hours}h ${minutes}m` : minutes ? `${minutes}m ${whole % 60}s` : `${whole}s`;
 }
 
-function milestoneLabel(id) {
-  if (typeof id !== 'string' || !/^[a-z][a-z0-9_-]{0,44}$/.test(id)) return null;
-  return id.replace(/[-_]+/g, ' ').replace(/^\w/, char => char.toUpperCase());
-}
-
 function apiError(err, fallback) {
   if (err?.status === 401) return 'Your game session has ended. Sign in again to continue.';
   if (err?.status === 403) return 'This session does not have permission for that action.';
@@ -112,6 +113,8 @@ function logoutDestination(value) {
     if (url.username || url.password || url.hash) return null;
     if (url.origin === location.origin && url.pathname === '/' && !url.search) return url.href;
     if (url.origin === LOGIN_ORIGIN && url.pathname === '/logout' &&
+        url.searchParams.size === 2 &&
+        /^[a-z0-9]{1,128}$/i.test(url.searchParams.get('client_id') ?? '') &&
         url.searchParams.get('logout_uri') === `${location.origin}/`) return url.href;
   } catch { /* Keep the player at the arena for an invalid redirect. */ }
   return null;
@@ -359,7 +362,10 @@ export function createPanels(host, actions) {
   function saveProfile(active, draft, category, onCommit) {
     const registered = Boolean(session());
     return runMutation(active, registered ? 'Saving to your pilot record…' : 'Saving on this device…', async current => {
-      const result = registered ? (await actions.api('/api/profile', draft))?.profile : draft;
+      // Identity's patch API updates only the edited category. A preferences
+      // save must not overwrite a newer livery from another open tab.
+      const patch = category === 'settings' ? { preferences: draft.preferences } : { name: draft.name, color: draft.color };
+      const result = registered ? (await actions.api('/api/profile', patch))?.profile : draft;
       if (!current()) return;
       if (!validProfile(result)) throw new Error('Missing pilot profile');
       committed = editable(result);
@@ -399,17 +405,17 @@ export function createPanels(host, actions) {
       if (key === lastRecord) return;
       lastRecord = key;
       const p = data?.progression;
-      const achievements = Array.isArray(data?.achievements)
-        ? [...new Set(data.achievements.map(milestoneLabel).filter(Boolean))]
-        : [];
+      const earned = new Set(Array.isArray(data?.achievements) ? data.achievements : []);
       record.replaceChildren(
         card(eyebrow('Lifetime telemetry'), el('h3', '', 'Pilot record'), metrics([
           ['Tags', recordCell(p?.kills)], ['Downs', recordCell(p?.deaths)],
           ['Best streak', recordCell(p?.bestStreak)], ['Time in arena', duration(p?.seconds)],
         ]), hint('Recent arena activity can take a few seconds to appear.')),
-        card(el('h3', '', 'Milestones'), achievements.length
-          ? el('ul', 'frp-milestones', ...achievements.map(label => el('li', '', label)))
-          : hint('No milestones yet. Keep competing in the arena.')),
+        card(el('h3', '', 'Milestones'), el('ul', 'frp-milestones', ...MILESTONES.map(([key, label, detail]) => {
+          const unlocked = earned.has(key);
+          return el('li', '', el('div', '', el('strong', '', label), hint(detail)),
+            el('span', `frp-milestone-status${unlocked ? ' frp-milestone-status--earned' : ''}`, unlocked ? 'Earned' : 'Not yet'));
+        }))),
       );
     }
     function setBusy(value) {
@@ -534,7 +540,7 @@ export function createPanels(host, actions) {
         status('The arena is still connecting. Try saving once the connection returns.', true);
         return;
       }
-      const value = name.value.trim();
+      const value = registered ? name.value.normalize('NFC').trim().replace(/ +/g, ' ') : name.value.trim();
       const valid = (registered ? ACCOUNT_NAME : GUEST_NAME).test(value);
       if (!valid) {
         name.setCustomValidity(registered
