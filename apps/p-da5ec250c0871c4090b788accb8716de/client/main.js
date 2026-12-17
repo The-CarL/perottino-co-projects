@@ -58,7 +58,7 @@ async function renderer(flat=false) {
     const next=canvas.cloneNode(false);canvas.replaceWith(next);canvas=next;
     const {createFlat}=await import('./flat.js');art=createFlat(canvas);
   }
-  input=controls(canvas,()=>ui.blocked()||!connected,()=>{if(profile?.preferences?.sound!==false)sound.unlock();});
+  input=controls(canvas,()=>ui.blocked()||!connected,()=>{if(profile?.preferences?.sound!==false)sound.unlock();},intentChanged);
   input.setProjection(art.yScale);
   rendering=false;
 }
@@ -117,17 +117,27 @@ function disconnected(e={}){
     retry=setTimeout(connect,Math.min(7000,450*2**Math.min(4,failures-1))+Math.random()*400);
 }
 document.querySelector('#resume').onclick=connect;
+// Do not tie action edges to GPU scheduling. Coalesce bursts into a bounded
+// 50 Hz stream and send the final state even when the next frame is delayed.
+let edgeTimer;
+function intentChanged(){
+  const delay=20-(performance.now()-lastInput);
+  if(delay<=0)pushInput();
+  else if(!edgeTimer)edgeTimer=setTimeout(()=>pushInput(),Math.ceil(delay));
+}
 function pushInput(now=performance.now()) {
+  clearTimeout(edgeTimer);edgeTimer=undefined;
   if(!connected || !input || !timeline.me) return;
-  lastInput=now;transmit({type:'input',...input.read()});
+  const intent=input.read();
+  if(intent.x||intent.y||intent.fire)ui.dismissHints?.();
+  lastInput=now;transmit({type:'input',...intent});
 }
 function animate(now) {
   requestAnimationFrame(animate);
   const dt=Math.min(.1,Math.max(.001,(now-previous)/1000));previous=now;
   if(!art||!input||!connected||!timeline.me||rendering)return;
   const intent=input.read();
-  if(intent.x||intent.y||intent.fire)ui.dismissHints?.();
-  if(now-lastInput>30)pushInput(now);
+  if(performance.now()-lastInput>30)pushInput();
   const frame=timeline.frame(now,dt,intent,config,ping);
   frame.profile=profile;frame.session=session;
   try{art.render(frame,dt);}catch{fallback();return;}

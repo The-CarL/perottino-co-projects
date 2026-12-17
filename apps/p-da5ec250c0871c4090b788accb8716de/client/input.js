@@ -1,4 +1,4 @@
-export function controls(canvas, blocked, activate) {
+export function controls(canvas, blocked, activate, changed) {
   const layer=document.querySelector('#inputs'), reticle=layer.querySelector('#reticle');
   const abort=new AbortController();
   const keys=new Set(), pointers=new Map();
@@ -33,9 +33,9 @@ export function controls(canvas, blocked, activate) {
   }
   function down(e) {
     if(e.button!==0 || blocked()) return;
-    e.preventDefault(); activate(); canvas.setPointerCapture(e.pointerId);
+    e.preventDefault(); canvas.setPointerCapture(e.pointerId);
     if(e.pointerType==='mouse') {
-      mobile=false;idle();point(e);mouse=true;press=performance.now()+65;reticle.classList.add('pressed');return;
+      mobile=false;idle();point(e);mouse=true;press=performance.now()+65;reticle.classList.add('pressed');changed();activate();return;
     }
     mobile=true;reticle.style.display='none';
     const el=e.clientX<innerWidth/2?drive:aimStick;
@@ -43,31 +43,32 @@ export function controls(canvas, blocked, activate) {
     const p={el,x:e.clientX,y:e.clientY,dx:0,dy:0};
 
     pointers.set(e.pointerId,p);
-    el.style.left=`${p.x}px`;el.style.top=`${p.y}px`;el.classList.add('active');idle();
+    el.style.left=`${p.x}px`;el.style.top=`${p.y}px`;el.classList.add('active');idle();activate();
   }
   function up(e) {
-    if(e.pointerType==='mouse') {mouse=false;reticle.classList.remove('pressed');}
+    if(e.pointerType==='mouse') {if(mouse){mouse=false;reticle.classList.remove('pressed');changed();}}
     const p=pointers.get(e.pointerId);
     if(!p) return;
-    pointers.delete(e.pointerId);p.el.classList.remove('active');p.el.removeAttribute('style');p.el.firstElementChild.removeAttribute('style');idle();
+    pointers.delete(e.pointerId);p.el.classList.remove('active');p.el.removeAttribute('style');p.el.firstElementChild.removeAttribute('style');idle();changed();
   }
   canvas.addEventListener('pointerdown',down);
   for(const event of ['pointerup','pointercancel','lostpointercapture']) canvas.addEventListener(event,up);
   canvas.addEventListener('pointermove',e=>{
     if(blocked()) return;
     if(e.pointerType==='mouse') point(e);
-    else if(pointers.has(e.pointerId)) drag(e,pointers.get(e.pointerId));
+    else if(pointers.has(e.pointerId)) {drag(e,pointers.get(e.pointerId));changed();}
   });
   canvas.addEventListener('pointerleave',()=>{reticle.style.display='none';visible=false;});
   canvas.addEventListener('contextmenu',e=>e.preventDefault());
   window.addEventListener('keydown',e=>{
     if(blocked()||e.ctrlKey||e.metaKey||e.altKey||!valid.includes(e.code)||e.target.closest?.('input,textarea,select,[contenteditable]')) return;
     if(e.code==='Space'&&e.target.closest?.('button,a')) return;
-    e.preventDefault(); if(!e.repeat) activate();
+    e.preventDefault();if(e.repeat) return;
     keys.add(e.code);if(e.code==='Space')press=performance.now()+65;
+    changed();activate();
   },{signal:abort.signal});
-  window.addEventListener('keyup',e=>keys.delete(e.code),{signal:abort.signal});
-  window.addEventListener('blur',clear,{signal:abort.signal});document.addEventListener('visibilitychange',clear,{signal:abort.signal});idle();
+  window.addEventListener('keyup',e=>{if(keys.delete(e.code))changed();},{signal:abort.signal});
+  window.addEventListener('blur',()=>{clear();changed();},{signal:abort.signal});document.addEventListener('visibilitychange',clear,{signal:abort.signal});idle();
   return {clear,dispose(){abort.abort();clear();},setProjection(scale){yScale=scale||1;},setAim(a){if(!visible&&!mobile)aim=a;},read(){
     const b=blocked()||document.hidden;
     if(b!==hidden){hidden=b;layer.classList.toggle('hidden',b);clear();idle();}
