@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { DynamoDBClient, DescribeTableCommand, ListTagsOfResourceCommand } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import { createStore } from '../server/identity/store.js';
@@ -38,7 +39,7 @@ test('live tagged DynamoDB persists independent edits, concurrent progression, s
     return createStore(tableName, { send(command, opts) {
       if (command.input.Item) key(command.input.Item);
       else if (command.input.Key) key(command.input.Key);
-      else if (command.input.TransactItems) command.input.TransactItems.forEach(({ Update }) => key(Update.Key));
+      else if (command.input.TransactItems) command.input.TransactItems.forEach(({ Update, Put }) => key(Update ? Update.Key : Put.Item));
       else throw new Error('Unexpected DynamoDB test command');
       return client.send(command, opts);
     } });
@@ -47,19 +48,27 @@ test('live tagged DynamoDB persists independent edits, concurrent progression, s
     const a = instance(), b = instance();
     const pa = digest('pilot-a'), pb = digest('pilot-b');
     const x = `profile#${pa}`, y = `profile#${pb}`;
+    const ids = Array.from({ length: 8 }, () => randomUUID());
     await Promise.all([
       a.updateProfile(x, { name: 'Testrider', preferences: { sound: false, shake: true } }),
       b.updateProfile(x, { color: '#db87ff' }),
       b.updateProfile(y, { name: 'Testguest' }),
-      ...Array.from({ length: 8 }, (_, i) => (i % 2 ? a : b).record(x, { kills: 2, deaths: 1, bestStreak: i, seconds: 90 })),
+      ...ids.map((id, i) => (i % 2 ? a : b).record(x, { kills: 2, deaths: 1, bestStreak: i, seconds: 90 }, id)),
     ]);
     const c = instance();
+    await Promise.all(ids.map((id, i) => (i % 2 ? a : c).record(x, { kills: 2, deaths: 1, bestStreak: i, seconds: 90 }, id)));
     assert.deepEqual(presentProfile(await c.get(x), pa), {
       name: 'Testrider', color: '#db87ff', preferences: { sound: false, shake: true },
       progression: { kills: 16, deaths: 8, bestStreak: 7, seconds: 720 },
       achievements: ['first-tag', 'ten-tags', 'hot-streak', 'canyon-regular'],
     });
+    // Same op ID on a different profile must not be treated as a duplicate.
+    await a.record(y, { deaths: 1 }, ids[0]);
+    assert.equal(presentProfile(await c.get(y), pb).progression.deaths, 1);
     assert.equal(presentProfile(await c.get(y), pb).progression.kills, 0);
+    const simultaneous = randomUUID();
+    await Promise.all([a, b, c].map(store => store.record(y, { deaths: 1 }, simultaneous)));
+    assert.equal(presentProfile(await c.get(y), pb).progression.deaths, 2);
     const ephemeral = `session#${digest(secret())}`;
     await a.put(ephemeral, { sub: pa, ttl: Math.floor(Date.now() / 1000) + 60 });
     const consumers = await Promise.all([a.remove(ephemeral), b.remove(ephemeral)]);
