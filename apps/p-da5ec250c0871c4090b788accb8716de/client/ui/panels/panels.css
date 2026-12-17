@@ -172,8 +172,22 @@
 .frp-card { display: grid; gap: 8px; }
 .frp-card h3 { font-size: 17px; line-height: 1.2; overflow-wrap: anywhere; }
 .frp-card .frp-visual-name { max-width: 100%; }
-.frp-milestones { margin: 0; padding-inline-start: 1.25em; color: var(--frp-ink); }
+.frp-milestones { margin: 0; padding: 0 0 0 1.25em; color: var(--frp-ink); }
+.frp-milestones li { padding: 8px 0; }
+.frp-milestones li + li { border-top: 1px solid var(--frp-line); }
 .frp-milestones li::marker { color: var(--frp-amber); }
+.frp-milestone-status {
+  display: inline-block;
+  padding: 1px 5px;
+  margin-top: 3px;
+  border: 1px solid currentColor;
+  color: var(--frp-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+}
+.frp-milestone-status--earned { color: var(--frp-amber); }
 .frp-preview {
   display: grid;
   grid-template-columns: 78px minmax(0, 1fr);

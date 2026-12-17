@@ -20,7 +20,11 @@ const collect = async req => {
   return data ? JSON.parse(data) : undefined;
 };
 const initial = { name: 'Rider 2014', color: '#27dffa', preferences: { sound: true, shake: true } };
-const account = { ...initial, name: 'Canyon.7', progression: { kills: 16, deaths: 5, bestStreak: 4, seconds: 135 }, achievements: [] };
+const account = {
+  ...initial, name: 'Canyon.7',
+  progression: { kills: 16, deaths: 5, bestStreak: 4, seconds: 135 },
+  achievements: ['first-tag', 'ten-tags'],
+};
 let browser, origin;
 const fixture = {
   session: null,
@@ -237,16 +241,17 @@ test('registered retry preserves loadout draft; settings commit only after a suc
   await tool(page, 'Loadout').click();
   const loadout = panel(page, 'Loadout');
   const name = loadout.getByRole('textbox', { name: 'Pilot name' });
-  await name.fill('Éclat.9');
+  await name.fill('E\u0301clat.9');
   await loadout.getByRole('radio', { name: 'Signal gold' }).check();
   fixture.error = { path: '/api/profile', status: 503 };
   await loadout.getByRole('button', { name: 'Save loadout' }).click();
   await notice(page, 'Your draft is still here');
-  assert.equal(await name.inputValue(), 'Éclat.9');
+  assert.equal(await name.inputValue(), 'E\u0301clat.9');
   assert.equal(await page.evaluate(() => FR.profiles.length), 0);
   fixture.error = null;
   await loadout.getByRole('button', { name: 'Save loadout' }).click();
   await notice(page, 'Loadout saved.');
+  assert.deepEqual(payloads('/api/profile').at(-1).body, { name: 'Éclat.9', color: '#ffd35c' });
   await page.keyboard.press('Escape');
   await tool(page, 'Settings').click();
   const prefs = panel(page, 'Settings');
@@ -263,7 +268,7 @@ test('registered retry preserves loadout draft; settings commit only after a suc
   assert.deepEqual(await page.evaluate(() => FR.preferences), [{ sound: false, shake: true }]);
   assert.equal(payloads('/api/profile').length, 3);
   assert.deepEqual(payloads('/api/profile').at(-1).body, {
-    name: 'Éclat.9', color: '#ffd35c', preferences: { sound: false, shake: true },
+    preferences: { sound: false, shake: true },
   });
   await page.reload();
   await page.waitForFunction(() => FR.ready);
@@ -276,10 +281,14 @@ test('account reads recent record, handles failed sign-out and invalid external 
   await tool(page, 'Account').click();
   const accountPanel = panel(page, 'Account');
   await accountPanel.getByText('2m 15s', { exact: true }).waitFor();
+  assert.equal(await accountPanel.getByText('Earned', { exact: true }).count(), 2);
+  assert.equal(await accountPanel.getByText('Not yet', { exact: true }).count(), 2);
   fixture.session.profile.progression.seconds = 3650;
+  fixture.session.profile.achievements.push('canyon-regular');
   await accountPanel.getByRole('button', { name: 'Refresh pilot record' }).click();
   await notice(page, 'Pilot record refreshed.');
   assert.equal(await accountPanel.getByText('1h 0m', { exact: true }).isVisible(), true);
+  assert.equal(await accountPanel.getByText('Earned', { exact: true }).count(), 3);
   fixture.error = { path: '/api/auth/logout', status: 503 };
   await accountPanel.getByRole('button', { name: 'Sign out' }).click();
   await notice(page, 'Could not confirm sign-out');
@@ -340,7 +349,7 @@ test('admin authorization and server validation contract; recover config after a
   fixture.session = member(false);
   await ops.getByRole('button', { name: 'Refresh snapshot' }).click();
   await notice(page, 'does not have permission');
-  assert.equal(await ops.getByRole('form').count(), 0);
+  assert.equal(await ops.locator('form').isVisible(), false);
   assert.equal(await ops.getByRole('table').count(), 0);
   await page.evaluate(() => FR.setSession());
   assert.equal(await ops.count(), 0);
