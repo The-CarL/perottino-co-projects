@@ -102,3 +102,27 @@ test('guest and account share movement and orbs, without leaked identities; reco
   await pause(1050);b.ws.close();await once(b.ws,'close');await pause(80);
   assert(deltas.some(d=>d.seconds>=1));
 });
+
+test('heartbeat, idle and resume cannot re-credit a silent interval; carry fractional seconds',async()=>{
+  const {Playtime}=await import('../server/playtime.js');
+  for(const heartbeat of [false,true]){
+    const clock=new Playtime(0);let total=0;
+    if(heartbeat) for(let t=15000;t<=120000;t+=15000) total+=clock.take(t);
+    clock.touch(120000);
+    total+=clock.take(121600);
+    assert.equal(total,61);
+    assert.equal(clock.take(122050),1);
+    assert.equal(clock.take(122050),0);
+  }
+});
+
+test('another tab takes over one account instead of farming multiple parallel runs',async t=>{
+  const {player,service}=await live(t);
+  const a=await player('One','member');
+  const closed=once(a.ws,'close');
+  const b=await player('Two','member');
+  assert.equal((await closed)[0],4009);
+  const state=await b.receive(p=>p.players?.some(x=>x.id===b.welcome.id));
+  assert(!state.players.some(x=>x.id===a.welcome.id));
+  assert.equal(service.health().humans,1);
+});

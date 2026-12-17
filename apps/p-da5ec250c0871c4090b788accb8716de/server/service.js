@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {randomBytes, randomInt, randomUUID} from 'node:crypto';
 import {deflateRawSync} from 'node:zlib';
 import {WebSocketServer,WebSocket} from 'ws';
+import {Playtime} from './playtime.js';
 import {World} from './world.js';
 import {DEFAULT_CONFIG,CONFIG_SPEC} from '../shared/game.js';
 import {assets} from './assets.js';
@@ -114,7 +115,7 @@ export async function createService({identity,production=false,version='dev',fol
   // Keep snapshots anonymous. Only the server knows the mapping from random arena IDs to accounts.
   function join(req,ws) {
     const id='h'+randomBytes(5).toString('hex');
-    const client={id,ws,req,ping:0,pong:true,lastPing:0,started:0,kills:0,deaths:0,best:0};
+    const client={id,ws,req,ping:0,pong:true,lastPing:0,clock:null,kills:0,deaths:0,best:0};
     let joining=false;
     const limit=gate(120,3600);
     const timeout=setTimeout(()=>ws.terminate(),6000);
@@ -139,7 +140,7 @@ export async function createService({identity,production=false,version='dev',fol
           if(clients.size>=MAX_PLAYERS) return ws.close(4013,'Full');
           const profile=session?.profile||guest(packet,randomInt(1000,10000));
           world.add(id,{name:profile.name,color:profile.color});
-          client.active=client.started=Date.now(); client.sub=session?.sub;
+          client.clock=new Playtime(Date.now()); client.sub=session?.sub;
           clients.set(id,client); clearTimeout(timeout);
           metrics.joins++; if(session) metrics.accounts++;
           send(ws,{type:'welcome',id,config,profile,version,session:session?{profile,admin:!!session.admin}:null});
@@ -155,18 +156,17 @@ export async function createService({identity,production=false,version='dev',fol
       }
       const input=packet.type==='input' && safeInput(packet);
       if(!input) return ws.close(1008);
-      if(input.x || input.y || input.fire) client.active=Date.now();
+      if(input.x || input.y || input.fire) client.clock.touch(Date.now());
       world.input(id,input);
     });
   }
   function flush(c) {
     if(!c.sub) return;
-    const seconds=Math.max(0,Math.floor((Math.min(c.active+60000,Date.now())-c.started)/1000));
+    const seconds=c.clock.take(Date.now());
     const player=world.players.get(c.id);
     if(player){c.kills=player.kills-(c.sentKills||0);c.deaths=player.deaths-(c.sentDeaths||0);c.best=player.bestStreak;}
     const delta={kills:c.kills,deaths:c.deaths,bestStreak:c.best,seconds};
     if(!seconds&&!c.kills&&!c.deaths) return;
-    c.started=Date.now()-Math.min(999,Date.now()-c.started-seconds*1000);
     c.sentKills=player?.kills||0;c.sentDeaths=player?.deaths||0;
     c.kills=c.deaths=c.best=0;
     // Retries reuse an idempotency key. Read scores from the world before removal,
@@ -214,7 +214,7 @@ export async function createService({identity,production=false,version='dev',fol
   },10);
   const heartbeat=setInterval(()=>{
     for(const c of clients.values()) {
-      if(Date.now()-c.active>180000){remove(c);c.ws.close(4008,'Idle');continue;}
+      if(Date.now()-c.clock.active>180000){remove(c);c.ws.close(4008,'Idle');continue;}
       if(!c.pong) {c.ws.terminate();continue;}
       c.pong=false; c.lastPing=Date.now(); c.ws.ping();
       if(c.sub) {
