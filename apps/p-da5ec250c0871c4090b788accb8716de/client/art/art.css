@@ -1,0 +1,61 @@
+.flux-labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  contain: layout style paint;
+  font: 800 11px/1 ui-sans-serif, system-ui, sans-serif;
+  letter-spacing: .045em;
+}
+.flux-label {
+  --actor-color: #63f6e1;
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  min-width: 37px;
+  max-width: 108px;
+  gap: 4px;
+  justify-items: center;
+  text-align: center;
+}
+.flux-label[hidden] { display: none; }
+.flux-label__name {
+  overflow: hidden;
+  max-width: 100%;
+  padding-inline: 4px;
+  color: #fffaf0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 1px #142c31, 0 0 3px #142c31, 0 0 7px #142c31;
+}
+.flux-label__meter {
+  width: 36px;
+  height: 4px;
+  border: 1px solid #132c32e8;
+  border-radius: 3px;
+  background: #183439bf;
+  overflow: hidden;
+}
+.flux-label__meter i {
+  display: block;
+  height: 100%;
+  background: var(--actor-color);
+  transform-origin: left center;
+}
+.flux-label[data-own='true'] .flux-label__name {
+  padding: 3px 6px;
+  background: #143840ed;
+  color: #c5fff0;
+  border: 1px solid #a4fff094;
+  border-radius: 5px;
+  font: 800 9px/1 ui-monospace, monospace;
+  letter-spacing: .1em;
+  text-shadow: none;
+}
+@media (max-width: 560px) {
+  .flux-labels { font-size: 9px; }
+  .flux-label { max-width: 84px; gap: 3px; }
+  .flux-label__meter { width: 27px; }
+}
