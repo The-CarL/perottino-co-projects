@@ -16,7 +16,7 @@ async function api(path,body) {
 }
 let canvas=document.querySelector('#arena');
 const sound=effects();
-let profile,session,id,config,timeline,ws,retry,art,input;
+let version,profile,session,id,config,timeline,ws,retry,art,input;
 let failures=0,ping=0,connected=false,lastPacket=0,lastInput=0,uiEvents=[],lastUI=0,mode='3d';
 let rendering=false, metricsAt=performance.now(),frames=0;
 const ui=createUI(document.querySelector('#ui'),{
@@ -69,7 +69,8 @@ function connect() {
     if(typeof data==='string') {
       const packet=JSON.parse(data);
       if(packet.type==='welcome') {
-        ({id,config,session,profile}=packet);
+        if(version && packet.version && version!==packet.version){location.reload();return;}
+        ({id,config,session,profile,version}=packet);
         if(!session){profile.preferences={...profile.preferences,...getGuest().preferences};saveGuest(profile);}
         timeline=new Timeline(id);uiEvents=[];failures=0;connected=true;
         ui.status('online'); transmit({type:'ping',at:now});

@@ -30,6 +30,8 @@ export async function createService({identity,production=false,version='dev',fol
   const saved = await identity.loadConfig();
   let config = validateConfig(saved, CONFIG_SPEC) ? saved : {...DEFAULT_CONFIG};
   const world = new World(config);
+  const state=await identity.loadWorld();
+  if(state) report('restore',{applied:world.restore(state),version});
   const sockets = new WebSocketServer({noServer:true,maxPayload:768,perMessageDeflate:false});
   const clients = new Map(), pending = new Set();
   const allowJoin = gate(30,60), allowApi = gate(90,180), allowWrite = gate(16,30);
@@ -129,7 +131,7 @@ export async function createService({identity,production=false,version='dev',fol
           client.started=Date.now(); client.sub=session?.sub;
           clients.set(id,client); clearTimeout(timeout);
           metrics.joins++; if(session) metrics.accounts++;
-          send(ws,{type:'welcome',id,config,profile,session:session?{profile,admin:!!session.admin}:null});
+          send(ws,{type:'welcome',id,config,profile,version,session:session?{profile,admin:!!session.admin}:null});
         }).catch(err=>{fail('join',err);ws.close(1011);});
         return;
       }
@@ -199,17 +201,25 @@ export async function createService({identity,production=false,version='dev',fol
       }
     }
   },15000);
+  let snapshotWrite=Promise.resolve();
+  function persist() {
+    const checkpoint=world.checkpoint();
+    snapshotWrite=snapshotWrite.then(()=>identity.saveWorld(checkpoint)).catch(err=>fail('checkpoint',err));
+    return snapshotWrite;
+  }
+  const checkpointTimer=setInterval(persist,30000);
   const monitor=setInterval(()=>{
     report('minute',{...health(),peakTickMs:+peak.toFixed(2),rssMB:Math.round(process.memoryUsage().rss/1048576)});peak=0;
   },60000);
   async function shutdown() {
     draining=true;
-    [ticker,heartbeat,monitor].forEach(clearInterval);
+    [ticker,heartbeat,monitor,checkpointTimer].forEach(clearInterval);
     for(const c of clients.values()) flush(c);
     for(const ws of sockets.clients) ws.terminate();
     sockets.close();
+    persist();
     await new Promise(done=>server.close(done));
-    await Promise.allSettled([...pending]);
+    await Promise.allSettled([snapshotWrite,...pending]);
   }
   return {server,shutdown,health};
 }
