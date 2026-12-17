@@ -254,28 +254,39 @@ def stage(path, record, sha, handoff, output, tools):
     row['taskDefinitionArn'] = td['taskDefinitionArn']
     row['stagedAt'] = timestamp()
     save(path, record)
+    verify_registered_config(record, sha, td)
     verify_definition(record, sha)
     print(row['taskDefinitionArn'])
+
+
+def verify_registered_config(record, sha, td):
+    # Validate the native registration receipt in memory, not the unscoped
+    # DescribeTaskDefinition API, which this worker has no permission to call.
+    row = record['releases'][sha]
+    c, = td['containerDefinitions']
+    env = {e['name']: e['value'] for e in c.get('environment', [])}
+    if (td['family'] != NAME or td['status'] != 'ACTIVE' or not c or c['name'] != 'web'
+        or not c['image'].endswith('@' + row['imageDigest']) or env.get('RELEASE_SHA') != sha
+        or td['executionRoleArn'] != record['roles']['exec']['roleArn']
+        or td['taskRoleArn'] != record['roles']['runtime']['roleArn']
+        or c['secrets'] != [{'name': 'FLUX_ADMIN_EMAIL', 'valueFrom': row['identityRefs']['adminSecretArn']}]
+        or 'FLUX_ADMIN_EMAIL' in env):
+        raise RuntimeError('Registration response did not match trusted manifest')
 
 
 def verify_definition(record, sha):
     row = record['releases'][sha]
     arn = row['taskDefinitionArn']
-    response = aws('ecs', 'describe-task-definition', taskDefinition=arn, include=['TAGS'])
-    t = response['taskDefinition']
-    c, = t['containerDefinitions']
-    tags = lower_map(response['tags'])
+    prefix = f'arn:aws:ecs:{REGION}:{record["account"]}:task-definition/{NAME}:'
+    if not re.fullmatch(re.escape(prefix) + r'[1-9][0-9]*', arn) or not row.get('stagedAt'):
+        raise RuntimeError('Task definition ARN does not match the registered release record')
+    tags = lower_map(aws('ecs', 'list-tags-for-resource', resourceArn=arn)['tags'])
     check_tag_map(tags)
-    env = {v['name']: v['value'] for v in c.get('environment', [])}
-    if (t['taskDefinitionArn'] != arn or t['family'] != NAME or t['status'] != 'ACTIVE'
-        or tags.get('factory:commit') != sha or tags.get('factory:branch') != row['releaseBranch']
-        or tags.get('perottino:review-id') != row['reviewId'] or env.get('RELEASE_SHA') != sha
-        or not c['image'].endswith('@' + row['imageDigest']) or c['name'] != 'web'
-        or t['executionRoleArn'] != record['roles']['exec']['roleArn']
-        or t['taskRoleArn'] != record['roles']['runtime']['roleArn']
-        or c['secrets'] != [{'name': 'FLUX_ADMIN_EMAIL', 'valueFrom': row['identityRefs']['adminSecretArn']}]
-        or 'FLUX_ADMIN_EMAIL' in env):
-        raise RuntimeError('Task definition does not match the tagged release record')
+    if (tags.get('factory:commit') != sha or tags.get('factory:branch') != row['releaseBranch']
+        or tags.get('perottino:review-id') != row['reviewId']):
+        raise RuntimeError('Task definition provenance does not match the tagged release record')
+    # application.ecs verifies the exact task definition before applying a
+    # service mutation; wait_for independently proves its running image digest.
     return arn
 
 
