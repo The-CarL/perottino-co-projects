@@ -68,6 +68,13 @@ await test('Flux Ridge HUD in Chromium', async t => {
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(url);
     await page.waitForFunction(() => !!window.hud);
+    if (touch && width > height) {
+      // Simulate extra hardware insets in headless Chromium (the CSS reads env() on devices).
+      await page.locator('#hud').evaluate(root => {
+        root.style.setProperty('--fr-left', '28px');
+        root.style.setProperty('--fr-right', '24px');
+      });
+    }
     const initial = await page.evaluate(() => document.elementFromPoint(innerWidth/2,innerHeight/2).id);
     assert.equal(initial, 'arena');
     assert.equal(await page.evaluate(() => hud.ui.blocked()), false);
@@ -108,6 +115,7 @@ await test('Flux Ridge HUD in Chromium', async t => {
     assert.equal(await page.getByRole('button',{name:'Admin',exact:true}).isVisible(), true);
     const rect = selector => page.locator(selector).boundingBox();
     assert.ok(!overlaps(await rect('.fr-brand'),await rect('.fr-tools')), 'full admin toolbar fits alongside the wordmark');
+    assert.ok(!overlaps(await rect('.fr-link'),await rect('.fr-tools')), 'link readings do not intersect the toolbar');
     if (touch) {
       assert.equal(await page.locator('.fr-hints-touch').isVisible(), true);
       assert.equal(await page.locator('.fr-hints-desktop').isVisible(), false);
@@ -116,6 +124,7 @@ await test('Flux Ridge HUD in Chromium', async t => {
       for (const selector of ['.fr-tools','.fr-rig','.fr-radar','.fr-hints']) {
         const b = await rect(selector);
         assert.ok(b.y+b.height<=height*.6, `${selector} does not enter the mobile control area (bottom: ${b.y+b.height})`);
+        assert.ok(b.x >= (width>height?28:10) && b.x+b.width <= width-(width>height?24:10), `${selector} remains inside the safe width`);
       }
     } else {
       assert.equal(await page.locator('.fr-hints-desktop').isVisible(), true);
