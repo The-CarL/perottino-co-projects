@@ -246,9 +246,12 @@ export function createArt(canvas) {
     const canShake = !reduced && frame.profile?.preferences?.shake !== false;
     if (me && Number.isFinite(me.x) && Number.isFinite(me.y)) center.set(me.x,EMITTER_Y,me.y);
     impulse = Math.max(0,impulse-dt*2.9);
-    if (canShake && impulse > 0) {
-      const strength = impulse * .27;
-      center.x += (r()-.5)*strength; center.z += (r()-.5)*strength;
+    // A centered impact pulse preserves the player's emitter-plane aiming origin.
+    // Equal zoom on both axes also keeps the input's fixed yScale valid.
+    const zoom = canShake ? 1 + impulse*.024 : 1;
+    if (camera.zoom !== zoom) {
+      camera.zoom = zoom;
+      camera.updateProjectionMatrix();
     }
     poseCamera();
 
