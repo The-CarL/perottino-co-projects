@@ -1,7 +1,7 @@
 import {readdirSync,readFileSync} from 'node:fs';
 import {join,extname} from 'node:path';
 import {gzipSync,brotliCompressSync} from 'node:zlib';
-const types = {'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.jpg':'image/jpeg','.avif':'image/avif'};
+const types = {'.txt':'text/plain; charset=utf-8','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.ico':'image/x-icon','.png':'image/png','.webp':'image/webp','.woff2':'font/woff2','.woff':'font/woff','.json':'application/json','.jpg':'image/jpeg','.avif':'image/avif'};
 export function assets(folder) {
   const cache = new Map();
   for (const file of readdirSync(folder,{ recursive:true })) {
