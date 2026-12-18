@@ -25,6 +25,8 @@ export async function createApp({ arena, identity, origin, production = false, t
   if (!arena || !identity || !origin) throw new Error('Arena, identity and public origin are required');
   if (new URL(origin).origin !== origin || (production && !origin.startsWith('https://'))) throw new Error('Invalid configured origin');
   revision = cleanRevision(revision);
+  const wsOrigin = origin.replace(/^http/, 'ws');
+  csp ??= `default-src 'self'; connect-src 'self' ${wsOrigin}; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; worker-src 'self' blob:`;
   publicDir = resolve(publicDir);
   let configRevision = 0;
   const initial = await identity.loadConfig();
@@ -268,6 +270,10 @@ export async function createApp({ arena, identity, origin, production = false, t
       arena.step(1 / SIM_HZ);
       for (const event of arena.drainEvents()) {
         events.push(event);
+        if (event.type === 'damage' && Number.isFinite(event.amount) && event.amount > 0) {
+          const attacker = peers.get(event.attacker);
+          if (attacker?.subject) attacker.pending.damage += Math.round(event.amount);
+        }
         if (event.type === 'kill') {
           ++metrics.kills;
           const killer = peers.get(event.killer), victim = peers.get(event.victim);

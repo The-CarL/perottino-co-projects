@@ -1,5 +1,11 @@
 import { createReadStream, promises as fs } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import { gzip } from 'node:zlib';
+
+const zip = promisify(gzip);
+const compressedAssets = new Map();
+const compressible = new Set(['.html', '.css', '.js', '.mjs', '.json', '.svg']);
 
 export class HttpError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -49,7 +55,7 @@ export function headers(res, { production, policy } = {}) {
 
 const contentTypes = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json',
-  '.png': 'image/png', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.ico': 'image/x-icon', '.avif': 'image/avif',
+  '.png': 'image/png', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon', '.avif': 'image/avif',
   '.woff2': 'font/woff2', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.wav': 'audio/wav', '.glb': 'model/gltf-binary', '.wasm': 'application/wasm',
 };
 
@@ -66,9 +72,25 @@ export async function serveAsset(req, res, path, publicDir, revision) {
   if (!contentTypes[kind]) throw new HttpError(404, 'Not found.');
   const meta = await fs.stat(file).catch(() => null);
   if (!meta?.isFile()) throw new HttpError(404, 'Not found.');
-  const etag = `"${revision}-${meta.size}-${Math.floor(meta.mtimeMs)}"`;
-  const cache = { etag, 'cache-control': (kind === '.html' || kind === '.js' || kind === '.mjs' || kind === '.css') ? 'no-cache' : 'public, max-age=900' };
+  const canCompress = compressible.has(kind) && meta.size >= 2048 && meta.size <= 2_097_152;
+  const accept = /(?:^|,)\s*gzip(?:\s*;\s*q=([0-9.]+))?\s*(?:,|$)/i.exec(req.headers['accept-encoding'] ?? '');
+  const withGzip = canCompress && accept && (accept[1] === undefined || Number(accept[1]) > 0);
+  const etag = `"${revision}-${meta.size}-${Math.floor(meta.mtimeMs)}${withGzip ? '-gz' : ''}"`;
+  const cache = { etag, 'cache-control': (kind === '.html' || kind === '.js' || kind === '.mjs' || kind === '.css') ? 'no-cache' : 'public, max-age=900', ...(canCompress ? { vary: 'Accept-Encoding' } : {}) };
   if (req.headers['if-none-match'] === etag) { res.writeHead(304, cache); res.end(); return; }
+  if (withGzip) {
+    const key = `${file}:${etag}`;
+    let result = compressedAssets.get(key);
+    if (!result) {
+      result = fs.readFile(file).then(bytes => zip(bytes, { level: 5 })).catch(error => { compressedAssets.delete(key); throw error; });
+      if (compressedAssets.size >= 48) compressedAssets.delete(compressedAssets.keys().next().value);
+      compressedAssets.set(key, result);
+    }
+    const bytes = await result;
+    res.writeHead(200, { ...cache, 'content-type': contentTypes[kind], 'content-encoding': 'gzip', 'content-length': bytes.length });
+    res.end(req.method === 'HEAD' ? undefined : bytes);
+    return;
+  }
   res.writeHead(200, { ...cache, 'content-type': contentTypes[kind], 'content-length': meta.size });
   if (req.method === 'HEAD') { res.end(); return; }
   const stream = createReadStream(file);
