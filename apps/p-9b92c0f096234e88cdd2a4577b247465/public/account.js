@@ -94,7 +94,7 @@
                 <p class="im-kicker">ACCOUNT SESSION</p>
                 <h3>Signed in</h3>
                 <p>Signing out starts a fresh guest session. Your saved career and preferences stay with your account.</p>
-                <div class="im-actions"><button type="button" class="im-secondary" data-im-action="signout" data-im-mutate>Sign out</button></div>
+                <div class="im-actions"><button type="button" class="im-secondary" data-im-action="signout" data-im-mutate>Sign out</button><a class="im-secondary" data-im-ops href="/admin" target="_blank" rel="noopener" hidden>Open arena operations (new tab)</a></div>
               </div>
             </div>
           </section>
@@ -181,6 +181,7 @@
       opener = trigger;
       dialog.showModal();
       focusTitle();
+      if (session) void refresh();
     });
     dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeDialog(); });
     dialog.addEventListener('close', () => { if (!dialog.open && opener) finishClose(); });
@@ -303,6 +304,7 @@
     $('[data-im-session-content]').hidden = !session;
     $('[data-im-guest]').hidden = session?.kind !== 'guest';
     $('[data-im-signed-in]').hidden = session?.kind !== 'account';
+    $('[data-im-ops]').hidden = session?.kind !== 'account' || !session.isAdmin;
     if (!session) {
       $('[data-im-name]').textContent = '';
       $('[data-im-kind]').textContent = '';

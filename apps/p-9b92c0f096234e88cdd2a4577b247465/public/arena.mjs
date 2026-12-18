@@ -90,6 +90,7 @@ function clearIntent(send=false){
 }
 const sticks=[];
 const link=new ArenaLink({status,welcome,snapshot,ping:ms=>{snapshotRtt=ms;if(netState==='live')setText(ui.latency,`${ms} ms`);}});
+let booted=false;
 function retry(){
   if(netState==='live'||performance.now()<reconnectLockedUntil)return;
   reconnectLockedUntil=performance.now()+950;clearIntent(true);link.reset();
@@ -97,7 +98,9 @@ function retry(){
 ui['rejoin-button']?.addEventListener('click',retry);
 window.addEventListener('offline',()=>{link.reset({immediate:false});status('offline');});
 window.addEventListener('online',()=>{link.reset();});
-window.addEventListener('iron-meridian:session-changed',e=>{if(e.detail?.profile)applyMotion(e.detail.profile.reduceMotion);clearIntent(true);link.reset();});
+window.addEventListener('iron:account',e=>{if(e.detail?.profile)applyMotion(e.detail.profile.reduceMotion);});
+window.addEventListener('iron-meridian:session-changed',()=>{if(booted){clearIntent(true);link.reset();}});
+document.querySelector('[data-account-open]')?.addEventListener('click',()=>{clearIntent(true);sound.speed(0,false);});
 window.addEventListener('pagehide',()=>{clearIntent(true);link.suspend();});
 window.addEventListener('pageshow',()=>link.resume());
 window.addEventListener('blur',()=>clearIntent(true));
@@ -211,7 +214,7 @@ for(const d of [ui['score-panel'],ui['controls-panel']]){
   d?.querySelectorAll('[data-close], [data-dialog-close]').forEach(b=>b.addEventListener('click',()=>close(d)));
   d?.addEventListener('click',e=>{if(e.target===d)close(d);});
 }
-const paused=()=>dialogOpen(ui['score-panel'])||dialogOpen(ui['controls-panel']);
+const paused=()=>dialogOpen(ui['score-panel'])||dialogOpen(ui['controls-panel'])||dialogOpen(el('iron-account-dialog'));
 const interactive=e=>e.target instanceof HTMLElement&&e.target.closest('button,input,select,textarea,a,[contenteditable],summary');
 function setMode(newMode){if(mode===newMode)return;mode=newMode;shell.dataset.input=newMode;}
 window.addEventListener('keydown',e=>{
@@ -366,10 +369,10 @@ canvas.setAttribute('aria-label','Cinder Relay battle view. Move with WASD or ar
 // outage must never keep a guest out of the arena or make them sign in to play.
 (async()=>{
   applyMotion(false);
-  const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),650);
+  let timer;
   try{
-    const r=await fetch('/api/identity/session',{credentials:'same-origin',cache:'no-store',signal:abort.signal});
-    if(r.ok){const account=await r.json();if(account?.profile)applyMotion(account.profile.reduceMotion);}
-  }catch{}finally{clearTimeout(timer);link.start();}
+    const account=await Promise.race([window.ironAccount?.ready,new Promise(resolve=>{timer=setTimeout(resolve,650);})]);
+    if(account?.profile)applyMotion(account.profile.reduceMotion);
+  }catch{}finally{clearTimeout(timer);booted=true;link.start();}
 })();
 requestAnimationFrame(frame);

@@ -28,6 +28,11 @@
   --gap: clamp(.5rem, 1.2vw, 1.125rem);
 }
 
+.shell ~ .im-account {
+  --im-accent: var(--amber);
+  --im-mono: var(--mono);
+}
+
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
