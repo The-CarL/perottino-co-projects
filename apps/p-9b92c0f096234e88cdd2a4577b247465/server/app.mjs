@@ -13,7 +13,7 @@ const INPUT_EXPIRE_MS = 260;
 const MAX_BUFFER = 96 * 1024;
 const NEVER_INPUT = Object.freeze({ mx: 0, my: 0, aim: 0, fire: false });
 const cleanRevision = raw => /^(?:[a-f0-9]{7,64}|local)$/.test(raw || '') ? raw : 'local';
-const playerName = (session, id) => ({ name: session?.profile?.name || session?.profile?.displayName || `Rookie-${id.slice(0, 4).toUpperCase()}`, skin: session?.profile?.skin || 'desert' });
+const playerName = (session, id) => ({ name: session?.profile?.name || session?.profile?.displayName || `Rookie-${id.slice(0, 4).toUpperCase()}`, skin: session?.profile?.paint || session?.profile?.skin || 'desert', decals: session?.profile?.decals || 'none', reduceMotion: session?.profile?.reduceMotion === true });
 const emptyCareer = () => ({ kills: 0, deaths: 0, seconds: 0, damage: 0 });
 
 function rejectSocket(socket, code, reason) {
@@ -54,7 +54,7 @@ export async function createApp({ arena, identity, origin, production = false, t
 
   function status() {
     const current = arena.snapshot();
-    return { players: peers.size, maxPlayers, authenticated: [...peers.values()].filter(p => p.subject).length, bots: current.tanks.filter(t => t.bot).length, tick: current.tick, ...lastHealth, snapshotBytes, uptimeSeconds: Math.floor(process.uptime()), revision };
+    return { players: peers.size, maxPlayers, authenticated: [...peers.values()].filter(p => p.subject && p.kind !== 'guest').length, bots: current.tanks.filter(t => t.bot).length, tick: current.tick, ...lastHealth, snapshotBytes, uptimeSeconds: Math.floor(process.uptime()), revision };
   }
   function writeMetrics() {
     lastHealth = { avgTickMs: Math.round((metrics.tickCount ? metrics.tickSum / metrics.tickCount : 0) * 100) / 100, peakTickMs: Math.round(metrics.tickPeak * 100) / 100, droppedTicks: metrics.dropped };
@@ -209,7 +209,7 @@ export async function createApp({ arena, identity, origin, production = false, t
     const profile = playerName(session, id);
     const subject = session?.subject || null;
     const now = performance.now();
-    const peer = { id, ws, subject, profile, lastInput: 0, intent: NEVER_INPUT, seq: -1, alive: true, tokens: 55, tokenTime: now, pending: emptyCareer(), lastCareer: now, checkingSession: false, authReq: { headers: { cookie: req.headers.cookie } } };
+    const peer = { id, ws, subject, kind: session?.kind, profile, lastInput: 0, intent: NEVER_INPUT, seq: -1, alive: true, tokens: 55, tokenTime: now, pending: emptyCareer(), lastCareer: now, checkingSession: false, authReq: { headers: { cookie: req.headers.cookie } } };
     ws.on('error', () => {});
     ws.on('close', () => {
       releaseIp(ip);
@@ -337,7 +337,7 @@ export async function createApp({ arena, identity, origin, production = false, t
           if (!peers.has(peer.id)) return;
           if (current?.subject !== peer.subject) { peer.ws.close(4001, 'Session changed'); return; }
           const next = playerName(current, peer.id);
-          if (peer.profile.name !== next.name || peer.profile.skin !== next.skin) {
+          if (peer.profile.name !== next.name || peer.profile.skin !== next.skin || peer.profile.decals !== next.decals) {
             peer.profile = next;
             arena.setProfile(peer.id, next);
           }
@@ -348,7 +348,7 @@ export async function createApp({ arena, identity, origin, production = false, t
   const timers = [setInterval(simulate, FRAME_MS / 2), setInterval(heartbeat, 15_000), setInterval(() => {
     for (const peer of peers.values()) flushCareer(peer);
     void writeCareer();
-  }, 12_000), setInterval(writeMetrics, 60_000)];
+  }, 45_000), setInterval(writeMetrics, 60_000)];
   for (const timer of timers) timer.unref();
 
   async function close() {
