@@ -2,11 +2,13 @@
 """Project-only AWS provision/release utility. Run once at a time from the worker."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import base64
 import fcntl
 import hashlib
+from html import escape
 import http.client
+from http.cookies import SimpleCookie
 import json
 import os
 from pathlib import Path
@@ -431,13 +433,24 @@ class Project:
                 or [x['GroupId'] for x in r.get('UserIdGroupPairs', [])] != [self.s['alb_sg']]):
                 raise RuntimeError('Task ingress must be restricted to the owned ALB')
         def elb():
-            for arn in (self.s['alb'], self.s['listener'], self.s['host_rule'], self.s['target']):
-                self.elb_owned(arn)
-            t = cli('elbv2', 'describe-target-groups', '--target-group-arns', self.s['target'])['TargetGroups'][0]
-            a = cli('elbv2', 'describe-load-balancers', '--load-balancer-arns', self.s['alb'])['LoadBalancers'][0]
-            attrs = {x['Key']: x['Value'] for x in
-                     cli('elbv2', 'describe-load-balancer-attributes', '--load-balancer-arn', self.s['alb'])['Attributes']}
-            routes = cli('elbv2', 'describe-rules', '--listener-arn', self.s['listener'])['Rules']
+            arns = {self.s['alb'], self.s['listener'], self.s['host_rule'], self.s['target']}
+            with ThreadPoolExecutor() as pool:
+                calls = [pool.submit(cli, 'elbv2', *args) for args in [
+                    ('describe-tags', '--resource-arns', *sorted(arns)),
+                    ('describe-target-groups', '--target-group-arns', self.s['target']),
+                    ('describe-load-balancers', '--load-balancer-arns', self.s['alb']),
+                    ('describe-load-balancer-attributes', '--load-balancer-arn', self.s['alb']),
+                    ('describe-rules', '--listener-arn', self.s['listener']),
+                ]]
+                tagged, target, alb, attributes, rules = [f.result() for f in calls]
+            if {x['ResourceArn'] for x in tagged['TagDescriptions']} != arns:
+                raise RuntimeError('Unable to verify ALB resource ownership')
+            for x in tagged['TagDescriptions']:
+                self.own(x['Tags'], x['ResourceArn'])
+            t = target['TargetGroups'][0]
+            a = alb['LoadBalancers'][0]
+            attrs = {x['Key']: x['Value'] for x in attributes['Attributes']}
+            routes = rules['Rules']
             route = [x for x in routes if not x['IsDefault']]
             if (t['LoadBalancerArns'] != [self.s['alb']] or t['VpcId'] != self.s['vpc'] or
                 t['HealthCheckPath'] != '/healthz' or t['Port'] != PORT or t['TargetType'] != 'ip' or
@@ -466,6 +479,8 @@ class Project:
         }
         if 'IRON_ADMIN_EMAIL_SHA256' in config:
             expected['IRON_ADMIN_EMAIL_SHA256'] = r'[a-f0-9]{64}'
+        if 'IRON_ADMIN_ENABLED' in config:
+            expected['IRON_ADMIN_ENABLED'] = '0'
         if not isinstance(config, dict) or set(config) != set(expected) or any(not isinstance(config[k], str) or not re.fullmatch(p, config[k])
                                                for k, p in expected.items()):
             raise RuntimeError('Configuration must contain only expected non-secret resource identifiers')
@@ -629,17 +644,23 @@ class Project:
         # Isolated one-shot process using the candidate image and role, no listener/arena/public endpoint.
         source = '''
           import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+          import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
           const c = new SecretsManagerClient({region: 'us-east-1', maxAttempts: 2});
+          const d = new DynamoDBClient({region: 'us-east-1', maxAttempts: 2});
           try {
-            const x = await c.send(new GetSecretValueCommand({ SecretId: process.env.IRON_COGNITO_SECRET_ID }),
-                                   { abortSignal: AbortSignal.timeout(10_000) });
+            const [x] = await Promise.all([
+              c.send(new GetSecretValueCommand({ SecretId: process.env.IRON_COGNITO_SECRET_ID }),
+                     { abortSignal: AbortSignal.timeout(10_000) }),
+              d.send(new GetItemCommand({TableName: process.env.IRON_DDB_TABLE, Key: {pk: {S: 'ops#readiness'}},
+                       ProjectionExpression: 'pk', ConsistentRead: true}), { abortSignal: AbortSignal.timeout(10_000) }),
+            ]);
             if (!x.SecretString && !x.SecretBinary?.length) throw new Error('Empty secret');
-            console.log(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:true}));
+            console.log(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:true, roleTableRead:true}));
           } catch (e) {
-            console.error(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:false,
+            console.error(JSON.stringify({event:'deployment.dependency-check', passed:false,
               code: /^(AccessDeniedException|ResourceNotFoundException|AbortError)$/.test(e.name) ? e.name : 'internal'}));
             process.exitCode = 1;
-          } finally { c.destroy(); }
+          } finally { c.destroy(); d.destroy(); }
         '''
         task = cli('ecs', 'run-task', data={
             'cluster': self.s['cluster'], 'taskDefinition': revision['arn'],
@@ -662,8 +683,8 @@ class Project:
                 self.own(x['tags'], arn)
                 if x['revision'] != revision['arn'] or x['code'] != 0:
                     raise RuntimeError(f"Dependency task failed (exit {x['code']}, ECS stop code {x['reason']})")
-                self.save(runtime_secret_verified={'task': arn, 'revision': revision['arn'], 'at': self.now})
-                print('Project task role read the expected identity secret without printing its value', flush=True)
+                self.save(runtime_dependencies_verified={'task': arn, 'revision': revision['arn'], 'at': self.now})
+                print('Project task role read the expected identity secret and table without printing values', flush=True)
                 return
             time.sleep(5)
         raise RuntimeError('Timeout: verify the isolated dependency-check task status before starting another')
@@ -686,8 +707,8 @@ class Project:
     def publish_dns(self):
         if self.s.get('verified', {}).get('mode') != 'production':
             raise RuntimeError('No verified production revision; no DNS change')
-        if self.s.get('runtime_secret_verified', {}).get('revision') != self.s['verified']['arn']:
-            raise RuntimeError('No task-role secret read evidence for exact production revision; no DNS change')
+        if self.s.get('runtime_dependencies_verified', {}).get('revision') != self.s['verified']['arn']:
+            raise RuntimeError('No task-role secret/table read evidence for exact production revision; no DNS change')
         self.check_dependencies()
         s = self.service()
         if s['taskDefinition'] != self.s['verified']['arn'] or self.s['candidate'] != self.s['verified']:
@@ -876,23 +897,98 @@ class Project:
         if failures:
             raise RuntimeError('\n'.join(failures))
 
+    def report(self, output):
+        # Ops-only fallback using owned ECS/ALB and CloudWatch Logs, not billing or a public endpoint.
+        def metrics():
+            self.own(cli('logs', 'list-tags-log-group', '--log-group-name', self.log)['tags'], self.log)
+            start = int((datetime.now(timezone.utc) - timedelta(hours=1)).timestamp() * 1000)
+            events = cli('logs', 'filter-log-events', '--log-group-name', self.log,
+                         '--start-time', str(start), '--filter-pattern', '{ $.Players = * }')
+            keys = ('Players', 'RegisteredPlayers', 'Bots', 'Joins', 'Kills', 'RejectedUpgrades',
+                    'AverageTickMs', 'PeakTickMs', 'DroppedTicks', 'SnapshotBytes', 'PersistenceErrors', 'Healthy')
+            out = []
+            for ev in events['events']:
+                try:
+                    log = json.loads(ev['message'])
+                    if not any(x.get('Namespace') == self.name for x in log['_aws']['CloudWatchMetrics']):
+                        continue
+                    if not all(type(log.get(k)) in (int, float) for k in keys):
+                        continue
+                    out.append([datetime.fromtimestamp(ev['timestamp'] / 1000, timezone.utc).strftime('%H:%M:%S'),
+                                *(log[k] for k in keys)])
+                except (KeyError, TypeError, ValueError):
+                    pass
+            return ['UTC', *keys], out[-120:]
+        with ThreadPoolExecutor() as pool:
+            sv = pool.submit(self.service)
+            tg = pool.submit(self.target_health)
+            logs = pool.submit(metrics)
+            service, targets, (titles, rows) = sv.result(), tg.result(), logs.result()
+        healthy = sum(x['TargetHealth']['State'] == 'healthy' for x in targets)
+        revision = self.revision(service['taskDefinition'])
+        public = 'not published'
+        if self.s.get('dns'):
+            try:
+                ctx = ssl.create_default_context()
+                roots = subprocess.check_output(
+                    ['node', '-e', "process.stdout.write(require('node:tls').rootCertificates.join('\\n'))"], text=True)
+                ctx.load_verify_locations(cadata=roots)
+                client = http.client.HTTPSConnection(HOST, timeout=8, context=ctx)
+                try:
+                    client.request('GET', '/healthz')
+                    public = f'valid TLS, HTTP {client.getresponse().status}'
+                finally:
+                    client.close()
+            except OSError:
+                public = 'DNS, TLS or HTTP connection failed'
+        rate = .0225 + .005 * 2 + service['runningCount'] * (.25 * .04048 + .5 * .004445 + .005)
+        headings = ''.join(f'<th>{escape(title)}</th>' for title in titles)
+        table = ''.join('<tr>' + ''.join(f'<td>{escape(str(v))}</td>' for v in row) + '</tr>' for row in reversed(rows))
+        if not table:
+            table = f'<tr><td colspan=\"{len(titles)}\">No verified arena telemetry in the last hour (probe or no logs yet).</td></tr>'
+        page = f'''<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Iron Meridian ops</title>
+<style>body{{background:#111914;color:#edf3ec;font:16px system-ui;margin:2rem}} h1,h2{{color:#dceca5}}
+.box{{overflow:auto}}th,td{{padding:.4rem;border-top:1px solid #4d594c;text-align:right;white-space:nowrap}}
+code{{overflow-wrap:anywhere}} p{{max-width:85ch}}</style><h1>Iron Meridian ops</h1>
+<p>Private snapshot generated <code>{escape(self.now)}</code>. Refresh with the report command.
+Not a managed dashboard, alarm delivery, or billing record.</p>
+<h2>Availability</h2><p>Public health: {escape(public)}.<br>
+ECS: {service['runningCount']} running / {service['desiredCount']} desired · {healthy} healthy ALB target(s).
+<br>Active {escape(revision['mode'])} revision <code>{escape(revision['sha'])}</code>.</p>
+<h2>Running cost projection</h2><p>Observed active task count, 2 baseline ALB IPv4 addresses and list prices:
+<strong>${rate:.5f}/h, ${rate * 730:.2f}/730h</strong>. Excludes metered LCU, logs, data/identity, transfer,
+additional public IPs and optional CloudWatch costs. Cost Explorer and LCU metric reads are not granted.</p>
+<h2>Engagement and engine health · last 60 minutes</h2>
+<div class=\"box\"><table><thead><tr>{headings}</tr></thead><tbody>{table}</tbody></table></div></html>'''
+        output.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            f.write(page)
+        print(f'Report: {output}; {len(rows)} sanitized minute samples; {healthy} healthy targets; {public}', flush=True)
 
 def smoke_endpoint(dial, revision):
     ctx = ssl.create_default_context()
+    # The worker's Python CA path can be empty while its Node build has the
+    # maintained public root bundle. Add that bundle, not any peer certificates.
+    roots = subprocess.check_output(
+        ['node', '-e', "process.stdout.write(require('node:tls').rootCertificates.join('\\n'))"], text=True)
+    ctx.load_verify_locations(cadata=roots)
 
     def conn():
         return ctx.wrap_socket(socket.create_connection((dial, 443), timeout=10), server_hostname=HOST)
 
-    def http(path, host=HOST):
+    def fetch(path, host=HOST, cookie=''):
         with conn() as raw:
-            raw.sendall(f'GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'.encode('ascii'))
+            cookie_header = f'Cookie: {cookie}\r\n' if cookie else ''
+            raw.sendall(f'GET {path} HTTP/1.1\r\nHost: {host}\r\n{cookie_header}Connection: close\r\n\r\n'.encode('ascii'))
             r = http.client.HTTPResponse(raw)
             r.begin()
             return r.status, r.headers, r.read(192 * 1024)
-    status, _, body = http('/healthz')
+    status, _, body = fetch('/healthz')
     if status != 200:
         raise RuntimeError(f'/healthz expected 200, got {status}')
-    status, _, body = http('/version')
+    status, _, body = fetch('/version')
     if status != 200:
         raise RuntimeError(f'/version expected 200, got {status}')
     v = json.loads(body)
@@ -900,14 +996,28 @@ def smoke_endpoint(dial, revision):
     if expected not in [v.get(k) for k in ('revision', 'releaseSha', 'release', 'sha', 'version')]:
         raise RuntimeError('/version did not return the exact requested revision')
     prod = revision['mode'] == 'production'
-    status, headers, body = http('/')
+    status, headers, body = fetch('/')
     if prod:
         if status != 200 or 'text/html' not in headers.get('content-type', '') or b'iron meridian' not in body.lower():
             raise RuntimeError('Public entry point did not return Iron Meridian game HTML')
     elif status != 404 or b'NOT THE GAME' not in body:
         raise RuntimeError('Probe is not clearly labeled and closed at the root')
-    if http('/healthz', host='invalid.example')[0] != 404:
+    if fetch('/healthz', host='invalid.example')[0] != 404:
         raise RuntimeError('ALB did not reject an unrelated Host')
+    guest = ''
+    if prod:
+        status, headers, _ = fetch('/api/identity/session')
+        if status != 200:
+            raise RuntimeError(f'Guest session bootstrap failed with HTTP {status}')
+        cookies = SimpleCookie()
+        for raw in headers.get_all('Set-Cookie', []):
+            cookies.load(raw)
+        secure = [m for m in cookies.values() if m['httponly'] and m['secure'] and not m['domain']]
+        if not secure:
+            raise RuntimeError('Guest bootstrap did not set a Secure, HttpOnly, host-only cookie')
+        guest = '; '.join(f'{c.key}={c.coded_value}' for c in secure)
+        if fetch('/api/admin', cookie=guest)[0] not in (401, 403):
+            raise RuntimeError('Guest could access the protected admin API')
 
     def ws(origin):
         def send_frame(raw, opcode, data):
@@ -933,8 +1043,10 @@ def smoke_endpoint(dial, revision):
 
         with conn() as raw:
             key = base64.b64encode(os.urandom(16)).decode('ascii')
+            cookie_header = f'Cookie: {guest}\r\n' if origin == ORIGIN and guest else ''
             raw.sendall((f'GET /ws HTTP/1.1\r\nHost: {HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                         f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n\r\n').encode('ascii'))
+                         f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n'
+                         f'{cookie_header}\r\n').encode('ascii'))
             r = http.client.HTTPResponse(raw)
             r.begin()
             if r.status == 101:
@@ -981,6 +1093,8 @@ def smoke_endpoint(dial, revision):
     checks = {'tls_sni': HOST, 'health': 200, 'version': expected, 'wrong_host': 404,
               'expected_origin_ws': good, 'wrong_origin_ws': bad,
               'gameplay_transport': 'welcome/snapshot/pong' if prod else 'labeled probe frame'}
+    if prod:
+        checks.update(guest_cookie='secure/httponly/host-only', guest_admin='denied')
     print(json.dumps(checks), flush=True)
     return checks
 
@@ -993,6 +1107,8 @@ def main():
         sub.add_parser(op)
     sm = sub.add_parser('smoke')
     sm.add_argument('--public', action='store_true')
+    report = sub.add_parser('report')
+    report.add_argument('--output', type=Path, required=True)
     d = sub.add_parser('deploy')
     d.add_argument('--sha', required=True)
     d.add_argument('--mode', choices=['probe', 'production'], required=True)
@@ -1023,6 +1139,8 @@ def main():
         project.monitor()
     elif args.operation == 'verify-runtime':
         project.verify_runtime()
+    elif args.operation == 'report':
+        project.report(args.output)
 
 
 if __name__ == '__main__':

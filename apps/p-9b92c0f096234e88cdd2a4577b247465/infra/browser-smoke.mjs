@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { gunzipSync } from 'node:zlib';
 
 const host = 'game.apps.co.carloperottino.com';
 const origin = `https://${host}`;
@@ -46,7 +47,8 @@ try {
       });
       ws.on('framereceived', ({ payload }) => {
         try {
-          const msg = JSON.parse(payload);
+          const msg = JSON.parse(Buffer.isBuffer(payload) && payload[0] === 0x1f && payload[1] === 0x8b
+            ? gunzipSync(payload, { maxOutputLength: 1024 * 1024 }).toString('utf8') : payload);
           if (msg.t === 'welcome') {
             stats.id = msg.id;
             stats.firstId ??= msg.id;
@@ -62,10 +64,14 @@ try {
     });
     const response = await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 25_000 });
     assert.equal(response.status(), 200, 'Fresh browser game document');
-    const version = await page.request.get(`${origin}/version`);
-    assert.equal(version.status(), 200);
-    const v = await version.json();
-    assert.equal(v.revision ?? v.releaseSha ?? v.sha, sha, 'Exact deployed SHA');
+    // The page's fetch uses the Chromium resolver override in pre-DNS mode;
+    // Playwright's Node APIRequestContext would resolve against public DNS instead.
+    const v = await page.evaluate(async () => {
+      const r = await fetch('/version', { cache: 'no-store' });
+      return { status: r.status, body: await r.json() };
+    });
+    assert.equal(v.status, 200);
+    assert.equal(v.body.revision ?? v.body.releaseSha ?? v.body.sha, sha, 'Exact deployed SHA');
     clients.push(stats);
   }
   const [a, b] = clients;
