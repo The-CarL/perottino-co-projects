@@ -1,0 +1,192 @@
+{
+  "schema": 1,
+  "time": "2026-12-18T17:22:21.159Z",
+  "mode": "integration",
+  "origin": "http://127.0.0.1:18182",
+  "expectedRevision": "1df1af73dc71c803e481b215f89cdcf960c7eb2c",
+  "steps": [
+    {
+      "id": "load-adapter",
+      "status": "pass",
+      "elapsedMs": 96
+    },
+    {
+      "id": "desktop-navigate",
+      "status": "pass",
+      "elapsedMs": 5591,
+      "metrics": {
+        "status": 200,
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "dpr": 1,
+        "touchPoints": 0
+      }
+    },
+    {
+      "id": "phone-navigate",
+      "status": "pass",
+      "elapsedMs": 5202,
+      "metrics": {
+        "status": 200,
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "dpr": 3,
+        "touchPoints": 1
+      }
+    },
+    {
+      "id": "public-health",
+      "status": "pass",
+      "elapsedMs": 305,
+      "metrics": {
+        "status": 200
+      }
+    },
+    {
+      "id": "guest-admin-read-denied",
+      "status": "pass",
+      "elapsedMs": 289,
+      "metrics": {
+        "status": 401
+      }
+    },
+    {
+      "id": "deployed-revision",
+      "status": "pass",
+      "elapsedMs": 106
+    },
+    {
+      "id": "initial-shared-world",
+      "status": "pass",
+      "elapsedMs": 4796,
+      "metrics": {
+        "desktopMsSinceNavigationStart": 11191,
+        "phoneMsSinceNavigationStart": 10698,
+        "desktopSurface": {
+          "renderedWebGL2": false,
+          "renderedProjected3D": true,
+          "canvasWidth": 1062,
+          "canvasHeight": 558,
+          "compressedSnapshotsSeen": true
+        },
+        "phoneSurface": {
+          "renderedWebGL2": false,
+          "renderedProjected3D": true,
+          "canvasWidth": 364,
+          "canvasHeight": 454,
+          "compressedSnapshotsSeen": true
+        }
+      }
+    },
+    {
+      "id": "two-guests",
+      "status": "pass",
+      "elapsedMs": 296
+    },
+    {
+      "id": "desktop-movement",
+      "status": "fail",
+      "elapsedMs": 6201,
+      "code": "desktop-move-not-seen-by-phone"
+    },
+    {
+      "id": "desktop-independent-aim",
+      "status": "pass",
+      "elapsedMs": 2903,
+      "metrics": {
+        "idleAimChangeRad": 2.43,
+        "idleDrift": 0,
+        "combinedAimChangeRad": 2.91,
+        "combinedWorldUnitsMoved": 93
+      }
+    },
+    {
+      "id": "desktop-fire",
+      "status": "pass",
+      "elapsedMs": 1698
+    },
+    {
+      "id": "phone-touch-combination",
+      "status": "pass",
+      "elapsedMs": 3403,
+      "metrics": {
+        "worldUnitsMoved": 86,
+        "angleChangeRad": 2.14,
+        "uniqueProjectilesSeen": 1
+      }
+    },
+    {
+      "id": "duel-death-respawn",
+      "status": "blocked",
+      "elapsedMs": 15101,
+      "code": "controlled-duel-victim-not-visible"
+    },
+    {
+      "id": "desktop-reconnect",
+      "status": "fail",
+      "elapsedMs": 38400,
+      "code": "reconnected-movement-not-seen"
+    },
+    {
+      "id": "desktop-frame-pacing",
+      "status": "fail",
+      "elapsedMs": 4399,
+      "code": "frame-sample-window-short"
+    },
+    {
+      "id": "phone-frame-pacing",
+      "status": "pass",
+      "elapsedMs": 2697,
+      "metrics": {
+        "intervals": 9,
+        "p50Ms": 100.1,
+        "p95Ms": 699.9,
+        "worstMs": 699.9,
+        "over50Ms": 9
+      }
+    },
+    {
+      "id": "desktop-uncaught-browser-errors",
+      "status": "pass",
+      "elapsedMs": 0,
+      "metrics": {
+        "count": 0
+      }
+    },
+    {
+      "id": "phone-uncaught-browser-errors",
+      "status": "pass",
+      "elapsedMs": 0,
+      "metrics": {
+        "count": 0
+      }
+    },
+    {
+      "id": "visual-fun-accessibility",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-journey",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "progress-persistence",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-recovery",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "admin-authorization",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    }
+  ],
+  "browser": "150.0.7871.100",
+  "verifiedRevision": "1df1af73dc71c803e481b215f89cdcf960c7eb2c"
+}

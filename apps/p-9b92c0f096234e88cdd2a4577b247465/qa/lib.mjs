@@ -29,21 +29,21 @@ export function safeError(error) {
   return 'unexpected-test-error';
 }
 
-export function recorder() {
+export function recorder(onStep = () => {}) {
   const steps = [];
-  const add = (id, status, code) => steps.push({ id, status, ...(code ? { code } : {}) });
+  const add = (step) => { steps.push(step); onStep(step); };
   return {
     steps,
-    blocked: (id, code) => add(id, 'blocked', code),
+    blocked: (id, code) => add({ id, status: 'blocked', code }),
     async step(id, task) {
       const start = performance.now();
       try {
         const metrics = await task();
         // Callers construct metrics from explicit non-sensitive numbers/booleans only.
-        steps.push({ id, status: 'pass', elapsedMs: Math.round(performance.now() - start), ...(metrics ? { metrics } : {}) });
+        add({ id, status: 'pass', elapsedMs: Math.round(performance.now() - start), ...(metrics ? { metrics } : {}) });
         return true;
       } catch (error) {
-        steps.push({ id, status: error instanceof CheckError ? error.status : 'fail', elapsedMs: Math.round(performance.now() - start), code: safeError(error) });
+        add({ id, status: error instanceof CheckError ? error.status : 'fail', elapsedMs: Math.round(performance.now() - start), code: safeError(error) });
         return false;
       }
     },

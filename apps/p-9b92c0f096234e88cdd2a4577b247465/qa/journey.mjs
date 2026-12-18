@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { createRequire } from 'node:module';
+import { isIPv4 } from 'node:net';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
@@ -9,6 +10,7 @@ import { actor, check, distance, frameSample, linked, need, recorder, safeError,
 const LIVE = 'https://game.apps.co.carloperottino.com';
 const worldSteps = ['initial-shared-world', 'two-guests', 'desktop-movement', 'desktop-independent-aim', 'desktop-fire', 'phone-touch-combination', 'duel-death-respawn', 'desktop-reconnect', 'desktop-frame-pacing', 'phone-frame-pacing'];
 const manualSteps = ['visual-fun-accessibility', 'account-journey', 'progress-persistence', 'account-recovery', 'admin-authorization'];
+const plannedWorldSteps = (cfg) => cfg.botCombat ? [...worldSteps, 'bot-combat-death-respawn'] : worldSteps;
 const variant = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true,
@@ -17,14 +19,22 @@ const variant = {
 
 function config(argv) {
   const { values } = parseArgs({ args: argv, options: { mode: { type: 'string', default: 'live' }, origin: { type: 'string', default: LIVE },
-    'expect-sha': { type: 'string' }, adapter: { type: 'string' }, out: { type: 'string' } } });
+    'expect-sha': { type: 'string' }, 'controlled-duel': { type: 'boolean' }, 'force-fallback': { type: 'boolean' },
+    'stage-ip': { type: 'string' }, 'bot-combat': { type: 'boolean' },
+    adapter: { type: 'string' }, out: { type: 'string' } } });
   const origin = new URL(values.origin);
   const loopback = origin.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname);
   check(['live', 'integration', 'fixture'].includes(values.mode), 'invalid-run-mode');
   check(!origin.username && !origin.password && !origin.search && !origin.hash && origin.pathname === '/', 'origin-only-required');
   check(values.mode === 'live' ? origin.origin === LIVE : values.mode === 'fixture' ? loopback : loopback || origin.protocol === 'https:', 'run-target-not-allowed');
   check(!values['expect-sha'] || /^[0-9a-f]{40}$/.test(values['expect-sha']), 'full-expected-sha-required');
-  return { mode: values.mode, origin: origin.origin, sha: values['expect-sha'], adapterFile: values.adapter, out: values.out };
+  check(!values['stage-ip'] || values.mode === 'integration' && origin.origin === LIVE &&
+    isIPv4(values['stage-ip']), 'stage-map-requires-canonical-tls-integration');
+  check(!values['bot-combat'] || values.mode === 'integration' && (loopback || values['stage-ip']),
+    'bot-combat-requires-loopback-or-verified-stage');
+  return { mode: values.mode, origin: origin.origin, sha: values['expect-sha'], controlledDuel: values['controlled-duel'],
+    forceFallback: values['force-fallback'], stageIp: values['stage-ip'], botCombat: values['bot-combat'],
+    adapterFile: values.adapter, out: values.out };
 }
 
 async function wsGate(context, origin, path) {
@@ -93,10 +103,19 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
     const state = await read(peer);
     return state?.connected && actor(state, id);
   };
+  const quietForFire = async (page, ids) => {
+    if (cfg.mode !== 'live' && !cfg.stageIp) return;
+    const state = await read(page);
+    need(state?.connected && state.actors.every((p) => p.bot || [ids.d, ids.p].includes(p.id)),
+      'public-fire-needs-quiet-arena');
+  };
   try {
     if (!await run('initial-shared-world', async () => {
       check(typeof adapter.surface === 'string' && adapter.surface.length, 'missing-arena-surface');
-      await Promise.all([surface(d).waitFor({ state: 'visible' }), surface(p).waitFor({ state: 'visible' })]);
+      if (!adapter.readySurface) await Promise.all([
+        until(() => surface(d).isVisible(), 'desktop-arena-surface-not-visible', { ms: 12_000 }),
+        until(() => surface(p).isVisible(), 'phone-arena-surface-not-visible', { ms: 12_000 }),
+      ]);
       const first = await until(async () => {
         const [a, b] = await pair();
         return a?.connected && b?.connected && a.world === b.world && [a, b];
@@ -105,7 +124,10 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         const [a, b] = await pair();
         return a?.connected && b?.connected && a.world === first[0].world && b.world === first[1].world && a.tick > first[0].tick && b.tick > first[1].tick;
       }, 'world-tick-not-advancing');
-      return { desktopMsSinceNavigationStart: Math.round(performance.now() - desktop.began), phoneMsSinceNavigationStart: Math.round(performance.now() - phone.began) };
+      const [desktopSurface, phoneSurface] = await Promise.all([adapter.readySurface?.(d), adapter.readySurface?.(p)]);
+      const finished = performance.now();
+      return { desktopMsSinceNavigationStart: Math.round(finished - desktop.began), phoneMsSinceNavigationStart: Math.round(finished - phone.began),
+        ...(desktopSurface ? { desktopSurface } : {}), ...(phoneSurface ? { phoneSurface } : {}) };
     })) return;
 
     const ids = {};
@@ -124,10 +146,11 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
       const before = check(await fromPeer(p, ids.d), 'desktop-actor-missing-on-phone');
       await adapter.driveDesktop(d);
-      await until(async () => {
+      const moved = await until(async () => {
         const after = await fromPeer(p, ids.d);
-        return after && after.alive && after.life === before.life && distance(before, after) >= moveMin;
+        return after && after.alive && after.life === before.life && distance(before, after) >= moveMin && after;
       }, 'desktop-move-not-seen-by-phone');
+      return { worldUnitsMoved: Math.round(distance(before, moved)) };
     });
 
     await run('desktop-independent-aim', async () => {
@@ -140,15 +163,26 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         return now && now.alive && now.life === before.life && turn(before, now) >= aimMin && now;
       }, 'desktop-aim-not-seen-by-phone');
       check(distance(before, aimed) <= stillMax, 'aim-moves-idle-tank');
+      await sleep(350); // Let the turret settle after crossing the first angle threshold.
+      const settled = check(await fromPeer(p, ids.d), 'desktop-actor-missing-on-phone');
       await adapter.driveAimDesktop(d);
-      await until(async () => {
+      const combined = await until(async () => {
         const now = await fromPeer(p, ids.d);
-        return now && now.alive && now.life === aimed.life && turn(aimed, now) >= aimMin && distance(aimed, now) >= moveMin;
-      }, 'simultaneous-drive-aim-not-seen');
+        return now && now.alive && now.life === settled.life && turn(settled, now) >= aimMin && distance(settled, now) >= moveMin && now;
+      }, 'simultaneous-drive-aim-not-seen').catch(async () => {
+        const after = await fromPeer(p, ids.d);
+        check(after?.alive && after.life === settled.life, 'desktop-life-changed-during-combined-control');
+        check(distance(settled, after) >= moveMin, 'desktop-drive-during-aim-not-seen');
+        check(turn(settled, after) >= aimMin, 'desktop-aim-during-drive-not-seen');
+        return after;
+      });
+      return { idleAimChangeRad: +turn(before, aimed).toFixed(2), idleDrift: +distance(before, aimed).toFixed(1),
+        combinedAimChangeRad: +turn(settled, combined).toFixed(2), combinedWorldUnitsMoved: Math.round(distance(settled, combined)) };
     });
 
     await run('desktop-fire', async () => {
       need(adapter.fireDesktop, 'desktop-fire-mapping-missing');
+      await quietForFire(d, ids);
       const before = check(await fromPeer(p, ids.d), 'desktop-actor-missing-on-phone');
       await adapter.fireDesktop(d);
       await until(async () => {
@@ -159,15 +193,46 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
 
     await run('phone-touch-combination', async () => {
       need(adapter.driveAimFireTouch, 'touch-controls-mapping-missing');
+      await quietForFire(p, ids);
       const before = check(await fromPeer(d, ids.p), 'phone-actor-missing-on-desktop');
       await touch(p, (send) => adapter.driveAimFireTouch(p, send));
-      await until(async () => {
+      const combined = await until(async () => {
         const now = await fromPeer(d, ids.p);
-        return now && now.alive && now.life === before.life && distance(before, now) >= moveMin && turn(before, now) >= aimMin && now.shots > before.shots;
+        return now && now.alive && now.life === before.life && distance(before, now) >= moveMin && turn(before, now) >= aimMin && now.shots > before.shots && now;
       }, 'touch-drive-aim-fire-not-seen');
+      return { worldUnitsMoved: Math.round(distance(before, combined)), angleChangeRad: +turn(before, combined).toFixed(2),
+        uniqueProjectilesSeen: combined.shots - before.shots };
     });
 
-    await run('duel-death-respawn', async () => {
+    if (cfg.botCombat) {
+      steps.add('duel-death-respawn');
+      r.blocked('duel-death-respawn', 'bot-combat-is-not-guest-duel');
+      await run('bot-combat-death-respawn', async () => {
+        need(adapter.botEncounter, 'bot-encounter-ui-mapping-missing');
+        const state = check(await read(p), 'bot-encounter-world-unavailable');
+        const subject = check(actor(state, ids.d), 'desktop-actor-missing-on-phone');
+        const credit = new Map(state.actors.filter((a) => a.bot).map(({ id }) => [id, adapter.killsBetween?.(p, id, ids.d) ?? 0]));
+        need(credit.size && adapter.killsBetween, 'bot-encounter-needs-bots-and-credit');
+        const down = async () => {
+          const observed = await fromPeer(p, ids.d);
+          return observed && !observed.alive && observed.life >= subject.life &&
+            [...credit].some(([id, count]) => adapter.killsBetween(p, id, ids.d) > count);
+        };
+        check(await adapter.botEncounter(d, down), 'no-peer-observed-bot-death');
+        const visible = await until(() => adapter.downedNotice?.(d), 'respawn-notice-not-seen', { ms: 2_000 }).catch(() => false);
+        await until(async () => (await pair()).every((state) => {
+          const now = state?.connected && actor(state, ids.d);
+          return now?.alive && now.life > subject.life && now.hp > 0;
+        }), 'bot-encounter-respawn-not-seen', { ms: 12_000 });
+        const before = await fromPeer(p, ids.d);
+        await adapter.driveDesktop(d);
+        await until(async () => {
+          const after = await fromPeer(p, ids.d);
+          return after?.alive && after.life === before.life && distance(before, after) >= moveMin;
+        }, 'bot-encounter-return-to-control-not-seen');
+        return { respawnNoticeSeen: visible };
+      });
+    } else await run('duel-death-respawn', async () => {
       need(adapter.duel, 'duel-mapping-missing');
       need(adapter.killsBetween, 'duel-credit-observer-missing');
       const a = check(await read(d), 'duel-world-unavailable');
@@ -177,18 +242,23 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       check(before.alive && shooter.alive, 'duel-actor-not-in-live-state');
       // The adapter must only use normal inputs against these two synthetic guests.
       // Install the observer before firing to catch a short death window.
+      let observe = true;
       const observation = until(async () => {
+        if (!observe) return 'stopped';
         const now = await fromPeer(d, ids.p);
         return now && !now.alive && now.life >= before.life &&
           adapter.killsBetween(d, ids.d, ids.p) > creditedBefore;
-      }, 'no-observed-credited-death', { ms: 20_000, every: 30 }).then(() => true, () => false);
-      await adapter.duel(d, p);
+      }, 'no-observed-credited-death', { ms: 55_000, every: 50 }).then(() => true, () => false);
+      let inputEvidence;
+      try { inputEvidence = await adapter.duel(d, p, cfg); }
+      catch (error) { observe = false; throw error; }
       check(await observation, 'no-observed-credited-death');
       await until(async () => {
         const [a, b] = await pair();
         return a?.connected && b?.connected && b.self === ids.p &&
           [actor(a, ids.p), actor(b, ids.p)].every((now) => now?.alive && now.hp > 0 && now.life > before.life);
       }, 'guest-respawn-not-seen-on-both', { ms: 12_000 });
+      return inputEvidence;
     });
 
     await run('desktop-reconnect', async () => {
@@ -239,20 +309,28 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
     await run('desktop-frame-pacing', () => frameSample(d));
     await run('phone-frame-pacing', () => frameSample(p));
   } finally {
-    for (const id of worldSteps) if (!steps.has(id)) r.blocked(id, 'earlier-journey-check-did-not-pass');
+    for (const id of plannedWorldSteps(cfg)) if (!steps.has(id)) r.blocked(id, 'earlier-journey-check-did-not-pass');
   }
 }
 
 async function main() {
   const cfg = config(process.argv.slice(2));
-  const r = recorder();
+  const r = recorder(process.env.QA_PROGRESS === '1' ? ({ id, status, code, elapsedMs }) =>
+    process.stderr.write(`${id}: ${status}${code ? ` (${code})` : ''}${elapsedMs === undefined ? '' : ` ${elapsedMs}ms`}\n`) : undefined);
   const report = { schema: 1, time: new Date().toISOString(), mode: cfg.mode, origin: cfg.origin,
+    ...(cfg.forceFallback ? { forcedWebGLDisabled: true } : {}),
+    ...(cfg.stageIp ? { browserDnsOverriddenForTlsStage: true } : {}),
     ...(cfg.sha ? { expectedRevision: cfg.sha } : {}), steps: r.steps };
   let browser, adapter, desktop, phone;
   try {
     const require = createRequire(import.meta.url);
     const { chromium } = require(process.env.QA_PLAYWRIGHT_MODULE ?? 'playwright-core');
-    browser = await chromium.launch({ ...(process.env.QA_CHROMIUM ? { executablePath: process.env.QA_CHROMIUM } : {}), timeout: 15_000 });
+    const args = [
+      ...(cfg.forceFallback ? ['--disable-webgl'] : []),
+      ...(cfg.stageIp ? [`--host-resolver-rules=MAP ${new URL(LIVE).hostname} ${cfg.stageIp}`] : []),
+    ];
+    browser = await chromium.launch({ ...(process.env.QA_CHROMIUM ? { executablePath: process.env.QA_CHROMIUM } : {}),
+      args, timeout: 15_000 });
     report.browser = browser.version();
     if (cfg.adapterFile) await r.step('load-adapter', async () => {
       adapter = (await import(pathToFileURL(resolve(cfg.adapterFile)))).default;
@@ -282,7 +360,7 @@ async function main() {
     });
     if (revisionPassed) report.verifiedRevision = cfg.sha;
     if (desktop.loaded && phone.loaded && ((cfg.mode !== 'live' && !cfg.sha) || revisionPassed) && adapter?.read) await exercise(browser, r, cfg, adapter, desktop, phone);
-    else for (const id of worldSteps) r.blocked(id, !desktop.loaded || !phone.loaded ? 'page-not-loaded' : !adapter?.read ? 'world-observer-not-provided' : 'revision-not-verified');
+    else for (const id of plannedWorldSteps(cfg)) r.blocked(id, !desktop.loaded || !phone.loaded ? 'page-not-loaded' : !adapter?.read ? 'world-observer-not-provided' : 'revision-not-verified');
     for (const [name, device] of [['desktop', desktop], ['phone', phone]]) {
       if (device.loaded) await r.step(`${name}-uncaught-browser-errors`, () => {
         check(device.pageErrors === 0, 'uncaught-page-error');

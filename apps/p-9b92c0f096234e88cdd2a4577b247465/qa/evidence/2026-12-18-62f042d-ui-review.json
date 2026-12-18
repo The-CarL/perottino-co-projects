@@ -1,0 +1,303 @@
+{
+  "time": "2026-12-18T17:29:24.255Z",
+  "origin": "http://127.0.0.1:18184",
+  "verifiedRevision": "62f042d2ee83931ca7efb61468bd80593ee6ebb8",
+  "browser": "150.0.7871.100",
+  "keyboard": {
+    "traversal": [
+      {
+        "action": "Tab",
+        "key": "account",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Tab",
+        "key": "arena",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Tab",
+        "key": "score-button",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Escape",
+        "key": "score-button",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Tab",
+        "key": "controls-button",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Tab",
+        "key": "sound-button",
+        "visibleOutline": true,
+        "scoreboardOpen": false
+      },
+      {
+        "action": "Tab",
+        "key": "other",
+        "visibleOutline": false,
+        "scoreboardOpen": false
+      }
+    ],
+    "affectedByTabInterception": false,
+    "forwardTargetsReachable": true,
+    "scoreboardShortcutOpens": true,
+    "focusReturned": true,
+    "traversalResumed": true
+  },
+  "portrait": {
+    "width": 390,
+    "height": 844,
+    "pageWidth": 390,
+    "didScroll": false,
+    "touchPoints": 1,
+    "reducedMotionActive": true,
+    "layout": {
+      "arena": {
+        "x": 13,
+        "y": 162,
+        "width": 364,
+        "height": 454,
+        "fullyInViewport": true,
+        "fontPx": 14
+      },
+      "drive-pad": {
+        "x": 29,
+        "y": 626,
+        "width": 78,
+        "height": 78,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "aim-pad": {
+        "x": 283,
+        "y": 626,
+        "width": 78,
+        "height": 78,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "fire-button": {
+        "x": 163,
+        "y": 641,
+        "width": 64,
+        "height": 64,
+        "fullyInViewport": true,
+        "fontPx": 10.1
+      },
+      "hp-text": {
+        "x": 153,
+        "y": 755,
+        "width": 63,
+        "height": 15,
+        "fullyInViewport": true,
+        "fontPx": 11.7
+      },
+      "status-label": {
+        "x": 126,
+        "y": 124,
+        "width": 98,
+        "height": 31,
+        "fullyInViewport": true,
+        "fontPx": 10.6
+      },
+      "kill-count": {
+        "x": 270,
+        "y": 755,
+        "width": 42,
+        "height": 14,
+        "fullyInViewport": true,
+        "fontPx": 14
+      },
+      "score-button": {
+        "x": 13,
+        "y": 798,
+        "width": 132,
+        "height": 44,
+        "fullyInViewport": true,
+        "fontPx": 9.6
+      }
+    }
+  },
+  "landscape": {
+    "width": 844,
+    "height": 390,
+    "pageWidth": 844,
+    "didScroll": false,
+    "touchPoints": 1,
+    "reducedMotionActive": true,
+    "layout": {
+      "arena": {
+        "x": 26,
+        "y": 128,
+        "width": 791,
+        "height": 214,
+        "fullyInViewport": true,
+        "fontPx": 14
+      },
+      "drive-pad": {
+        "x": 36,
+        "y": 250,
+        "width": 67,
+        "height": 67,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "aim-pad": {
+        "x": 678,
+        "y": 250,
+        "width": 67,
+        "height": 67,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "fire-button": {
+        "x": 755,
+        "y": 265,
+        "width": 54,
+        "height": 54,
+        "fullyInViewport": true,
+        "fontPx": 10.1
+      },
+      "hp-text": {
+        "x": 327,
+        "y": 370,
+        "width": 99,
+        "height": 24,
+        "fullyInViewport": false,
+        "fontPx": 18.6
+      },
+      "status-label": {
+        "x": 158,
+        "y": 103,
+        "width": 101,
+        "height": 17,
+        "fullyInViewport": true,
+        "fontPx": 11.5
+      },
+      "kill-count": {
+        "x": 580,
+        "y": 370,
+        "width": 99,
+        "height": 22,
+        "fullyInViewport": false,
+        "fontPx": 22.4
+      },
+      "score-button": {
+        "x": 26,
+        "y": 412,
+        "width": 288,
+        "height": 44,
+        "fullyInViewport": false,
+        "fontPx": 11
+      }
+    }
+  },
+  "compactPortrait": {
+    "width": 320,
+    "height": 568,
+    "pageWidth": 320,
+    "didScroll": false,
+    "touchPoints": 1,
+    "reducedMotionActive": true,
+    "layout": {
+      "arena": {
+        "x": 13,
+        "y": 155,
+        "width": 294,
+        "height": 238,
+        "fullyInViewport": true,
+        "fontPx": 14
+      },
+      "drive-pad": {
+        "x": 26,
+        "y": 403,
+        "width": 64,
+        "height": 64,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "aim-pad": {
+        "x": 230,
+        "y": 403,
+        "width": 64,
+        "height": 64,
+        "fullyInViewport": true,
+        "fontPx": 9.3
+      },
+      "fire-button": {
+        "x": 128,
+        "y": 411,
+        "width": 64,
+        "height": 64,
+        "fullyInViewport": true,
+        "fontPx": 10.1
+      },
+      "hp-text": {
+        "x": 128,
+        "y": 526,
+        "width": 63,
+        "height": 15,
+        "fullyInViewport": true,
+        "fontPx": 11.3
+      },
+      "status-label": {
+        "x": 126,
+        "y": 128,
+        "width": 101,
+        "height": 15,
+        "fullyInViewport": true,
+        "fontPx": 10.6
+      },
+      "kill-count": {
+        "x": 222,
+        "y": 517,
+        "width": 31,
+        "height": 14,
+        "fullyInViewport": true,
+        "fontPx": 13.6
+      },
+      "score-button": {
+        "x": 13,
+        "y": 561,
+        "width": 106,
+        "height": 44,
+        "fullyInViewport": false,
+        "fontPx": 9.3
+      }
+    }
+  },
+  "pacing": {
+    "blank": {
+      "intervals": 121,
+      "p50Ms": 16.7,
+      "p95Ms": 16.8,
+      "worstMs": 16.8,
+      "over50Ms": 0
+    },
+    "renderer": "canvas3d",
+    "idle": {
+      "intervals": 23,
+      "p50Ms": 100,
+      "p95Ms": 200,
+      "worstMs": 200,
+      "over50Ms": 19
+    },
+    "driveAndFire": {
+      "intervals": 14,
+      "p50Ms": 100,
+      "p95Ms": 300,
+      "worstMs": 300,
+      "over50Ms": 14
+    }
+  }
+}

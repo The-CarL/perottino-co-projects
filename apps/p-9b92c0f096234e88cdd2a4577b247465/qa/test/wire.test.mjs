@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { wireSession } from '../wire.mjs';
+import { gzipSync } from 'node:zlib';
 
 const welcome = { t: 'welcome', id: 'test-a', world: { width: 1024, height: 768 }, profile: { name: 'not-needed' } };
 const tanks = [{ id: 'test-a', name: 'not-needed', x: 10, y: 10, aim: 0, hp: 100, respawn: 0, kills: 0, deaths: 0 }];
@@ -34,4 +35,19 @@ test('projectile is counted once while present; credit is keyed to exact killer/
   assert.equal(s.killsBetween('test-a', 'test-b'), 1);
   assert.equal(s.killsBetween('test-a', 'test-c'), 0);
   assert.equal(s.killsBetween('test-b', 'test-a'), 0);
+});
+
+test('negotiated gzip frames are parsed passively and corrupt or oversized output is discarded', () => {
+  const s = wireSession();
+  receive(s, welcome);
+  s.receive(gzipSync(JSON.stringify(snap(17))));
+  assert.equal(s.snapshot().tick, 17);
+  assert.equal(s.binarySnapshots(), 1);
+  s.receive(gzipSync(JSON.stringify({ ...snap(18), pad: 'x'.repeat(262_144) })));
+  s.receive(Buffer.from([0x1f, 0x8b, 0x03]));
+  assert.equal(s.snapshot().tick, 17);
+  assert.equal(s.binarySnapshots(), 1);
+  receive(s, snap(19));
+  assert.equal(s.snapshot().tick, 19);
+  assert.equal(s.binarySnapshots(), 1);
 });

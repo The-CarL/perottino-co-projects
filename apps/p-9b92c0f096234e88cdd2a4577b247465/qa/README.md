@@ -12,12 +12,17 @@ npx playwright-core install chromium
 npm test
 QA_TEST_BROWSER=1 npm test
 mkdir -p artifacts
-node journey.mjs --adapter ./wire.mjs --expect-sha EXPECTED_FULL_40_HEX_SHA --out artifacts/live.json
+node journey.mjs --adapter ./cinder-relay.mjs --expect-sha EXPECTED_FULL_40_HEX_SHA --out artifacts/live.json
+node ui-review.mjs --expect-sha EXPECTED_FULL_40_HEX_SHA
 ```
 
 On a worker with Playwright and Chromium preinstalled, set `QA_PLAYWRIGHT_MODULE=/app/node_modules/playwright-core QA_CHROMIUM=/usr/bin/chromium-headless-shell`. Supply the expected SHA independently from the release handoff, not from the `/version` response being tested. With no adapter/SHA the runner only checks navigation/layout and leaves gameplay blocked. It exits 1 if an automated check fails, 2 if no check fails but automated checks are blocked, or 0 if all automated checks pass. Manual gates are always marked blocked in this automated output until separately evidenced. Using `--mode integration --origin http://127.0.0.1:8080` or a verified integration HTTPS origin records integration, not live evidence. `--mode fixture` restricts the browser target to loopback and marks synthetic evidence separately. Do not run against a busy public match when a controlled test window is needed; no load testing.
 
 The optional Chromium fixture tests check that a wrong revision or empty canvas cannot be mistaken for a game and verify the isolated reconnect instrumentation against a loopback WebSocket. Their movement/reconnect outcomes validate the runner, not Iron Meridian.
+
+For a repeatable guest duel, start the exact integration checkout with `PORT=18182 DEV_BOTS=0 RELEASE_SHA=EXPECTED_FULL_40_HEX_SHA npm run dev` and run the journey with `--mode integration --origin http://127.0.0.1:18182`. Repeat with normal bots and `--bot-combat` for loopback bot-credited guest death, respawn and post-respawn control; this deliberately leaves the PvP gate blocked. `--controlled-duel` authorizes the scripted duel in a coordinated quiet public window only; the adapter stands down when external players are present. `--force-fallback` is diagnostic only, explicitly disables browser WebGL and labels evidence. `QA_PROGRESS=1` prints sanitized per-case status to stderr without exposing page/network payloads.
+
+Before public DNS, an operations-verified ALB IPv4 can be used with `--mode integration --stage-ip VERIFIED_STAGE_IP --expect-sha EXPECTED_FULL_40_HEX_SHA` at the canonical origin. This changes Chromium resolution for that host only; TLS remains enforced, including in-browser `/version` and `/healthz` fetches. It is staging evidence, not a public DNS pass. Do not guess the address or run any mutating operation.
 
 ## What the browser cases prove
 
@@ -33,7 +38,7 @@ The optional Chromium fixture tests check that a wrong revision or empty canvas 
 | Frame pacing | 2s foreground `requestAnimationFrame` samples on each viewport. Report p50/p95/worst interval and >50ms hitches; cadence is diagnostic, not a GPU benchmark or a verdict. |
 | Anonymous admin boundary | Fresh guest `/api/admin` read gets explicit 401/403; no config data printed, no mutation. This does not verify user/admin authorization or write protection. |
 
-`wire.mjs` follows integration contract commit `3c847bb`: it observes only client-received `/ws` frames, strips names, and keeps transient normalization in memory. It implements the read-only cases. Input bindings/coordinates and the duel plan must be mapped to the **actual** client when delivered, then run and reviewed; missing mappings produce `blocked`, never implicit passes. To add mappings, export a new adapter spreading `wire.mjs` and implementing:
+`wire.mjs` follows the integration contract: it observes only client-received `/ws` frames (including actual client-negotiated gzip snapshots), strips names, and keeps transient normalization in memory. `cinder-relay.mjs` maps the shipped WASD and pointer bindings, actual touch pads, and visible connection states. In a controlled duel it approaches only the test peer via WASD and aims at the peer's visible callsign or its estimated on-screen ground projection, letting the server adjudicate all gameplay. `ui-review.mjs` checks keyboard traversal and measures the actual portrait/landscape controls and HUD. Its loopback-only `--compare-pacing` adds a blank-tab, idle and drive+fire cadence comparison in one foreground context. Missing mappings produce `blocked`, never implicit passes. To update mappings, export a new adapter spreading `wire.mjs` and implementing:
 
 - `surface` (strict locator, if more than one canvas); `driveDesktop(page)`, `aimDesktop(page)`, `driveAimDesktop(page)`, `fireDesktop(page)` via Playwright keyboard/mouse. Release pressed controls in `finally` and make movement safe from the nearest border/obstacle. Send the drive/aim inputs while both are active, not sequential taps.
 - `driveAimFireTouch(page, send)` via `send(type, [{id,x,y}, …])` with CSS viewport coordinates. Move at least two overlapping contact IDs during the action; use an optional third if fire requires a separate button. Don't change the product's state via DOM dispatch, hidden game hooks, or socket sends.
