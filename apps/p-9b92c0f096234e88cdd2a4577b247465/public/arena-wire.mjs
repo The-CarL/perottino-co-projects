@@ -1,6 +1,20 @@
+import { gunzipSync } from './vendor/fflate-gunzip.mjs';
+
 const mix=(a,b,t)=>a+(b-a)*t;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
+const maxSnapshotBytes=262144;
+const utf8=typeof TextDecoder==='function'?new TextDecoder('utf-8',{fatal:true}):null;
 function mixAngle(a,b,f){const d=b-a;return a+Math.atan2(Math.sin(d),Math.cos(d))*f;}
+
+function decodeSnapshot(buffer){
+  if(buffer.byteLength<18||buffer.byteLength>maxSnapshotBytes)return null;
+  const size=new DataView(buffer,buffer.byteLength-4,4).getUint32(0,true);
+  if(size===0||size>maxSnapshotBytes)return null;
+  const bytes=gunzipSync(new Uint8Array(buffer),{out:new Uint8Array(size)});
+  if(bytes.length!==size)return null;
+  const message=JSON.parse(utf8.decode(bytes));
+  return message?.t==='snapshot'?message:null;
+}
 
 /** The browser only sends intent. A fresh welcome is a new authoritative entity. */
 export class ArenaLink {
@@ -17,7 +31,7 @@ export class ArenaLink {
     this.last=this.now();this.lastPing=0;
     let ws;try{ws=new this.Socket(this.endpoint);}catch{this.failed();return;}
     this.socket=ws;
-    const supportsGzip=typeof DecompressionStream==='function';
+    const supportsGzip=Boolean(utf8);
     if(supportsGzip){
       ws.binaryType='arraybuffer';
       ws.addEventListener('open',()=>{if(this.socket===ws)try{ws.send(JSON.stringify({t:'features',gzipSnapshots:true}));}catch{}});
@@ -30,20 +44,17 @@ export class ArenaLink {
         this.last=this.now();this.snapshot(m,this.last);this.status('live');
       }else if(m?.t==='pong'&&Number.isFinite(m.ts)&&m.ts===this.lastPing){this.ping?.(Math.round(clamp(this.now()-m.ts,0,9999)));}
     };
-    let chain=Promise.resolve();
     ws.addEventListener('message',e=>{
       if(this.socket!==ws)return;
-      if(typeof e.data==='string'&&e.data.length<=262144){
-        let m;try{m=JSON.parse(e.data);}catch{return;}
-        receive(m);
-      }else if(supportsGzip&&e.data instanceof ArrayBuffer&&e.data.byteLength<=262144){
-        // Preserve the order of authoritative events while decompression yields.
-        chain=chain.then(async()=>{
-          if(this.socket!==ws)return;
-          const stream=new Blob([e.data]).stream().pipeThrough(new DecompressionStream('gzip'));
-          receive(await new Response(stream).json());
-        }).catch(()=>{});
-      }
+      let message;
+      // These are independent, bounded gzip members. Decode within the
+      // ordered socket callback so slow browser scheduling cannot accumulate
+      // a queue of promises presenting seconds-old authoritative positions.
+      try{
+        if(typeof e.data==='string'&&e.data.length<=maxSnapshotBytes)message=JSON.parse(e.data);
+        else if(supportsGzip&&e.data instanceof ArrayBuffer)message=decodeSnapshot(e.data);
+      }catch{return;}
+      if(message)receive(message);
     });
     ws.addEventListener('close',e=>{if(this.socket===ws){this.socket=null;this.ready=false;this.failed(e.code);}});
   }
