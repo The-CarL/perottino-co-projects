@@ -24,6 +24,19 @@ For a repeatable guest duel, start the exact integration checkout with `PORT=181
 
 Before public DNS, an operations-verified ALB IPv4 can be used with `--mode integration --stage-ip VERIFIED_STAGE_IP --expect-sha EXPECTED_FULL_40_HEX_SHA` at the canonical origin. `ui-review.mjs` also accepts `--stage-ip VERIFIED_STAGE_IP`. This changes Chromium resolution for that host only; TLS remains enforced, including in-browser `/version` and `/healthz` fetches. It is staging evidence, not a public DNS pass. Do not guess the address or mutate infrastructure or admin settings.
 
+### Exact loopback controls and offline retest
+
+With the independently pinned checkout running guest-only on loopback with `DEV_BOTS=0` and `RELEASE_SHA` set to its actual Git revision:
+
+```sh
+node journey.mjs --mode integration --origin http://127.0.0.1:18186 --expect-sha EXPECTED_FULL_40_HEX_SHA \
+  --adapter ./cinder-relay.mjs --controls-retest --out artifacts/controls.json
+node ui-review.mjs --origin http://127.0.0.1:18186 --expect-sha EXPECTED_FULL_40_HEX_SHA \
+  --controls-retest --compare-pacing
+```
+
+The journey skips the duel and checks actual gzip snapshots on both clients. It uses two native Chromium contacts on the touch pads, aiming across the drive direction, and requires the desktop peer to see displacement, changed aim at least 1 radian off the movement direction and an attributed shot on the same life. It then toggles Chromium's network offline state for the original desktop context (not a proxy or injected app event), requires the visible offline notice and continued phone ticks, restores the context, and checks for gzip, shared state and movement without navigation. The UI retest checks native keyboard traversal, scoreboard/focus, reachable Audio activation and an active Web Audio context, mute preference on reload, and a fresh unscrolled 320×568 touch layout. It gates on arena, HUD and gameplay touch targets fitting, and reports the utility row fit separately. It does not establish audible output or physical handset behavior. Sequence these commands instead of running them in parallel when collecting RAF data.
+
 ## First-minute Cinder Relay review
 
 With the exact guest-only build running on loopback at the default six bots:

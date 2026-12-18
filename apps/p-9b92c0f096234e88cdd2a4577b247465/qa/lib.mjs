@@ -90,7 +90,7 @@ export function linked(a, b) {
 export async function touch(page, exercise, { minContacts = 2 } = {}) {
   check(minContacts === 1 || minContacts === 2, 'invalid-touch-contact-minimum');
   const session = await page.context().newCDPSession(page);
-  let movedTogether = false;
+  let maxConcurrentMovingContacts = 0;
   try {
     await exercise(async (type, points) => {
       const allowed = ['touchStart', 'touchMove', 'touchEnd', 'touchCancel'];
@@ -98,9 +98,11 @@ export async function touch(page, exercise, { minContacts = 2 } = {}) {
         points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isInteger(p.id)) &&
         new Set(points.map((p) => p.id)).size === points.length, 'invalid-touch-input');
       await session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
-      if (type === 'touchMove' && points.length >= minContacts) movedTogether = true;
+      if (type === 'touchMove') maxConcurrentMovingContacts = Math.max(maxConcurrentMovingContacts, points.length);
     });
-    check(movedTogether, minContacts === 2 ? 'multi-touch-overlap-not-exercised' : 'touch-movement-not-exercised');
+    check(maxConcurrentMovingContacts >= minContacts,
+      minContacts === 2 ? 'multi-touch-overlap-not-exercised' : 'touch-movement-not-exercised');
+    return { maxConcurrentMovingContacts };
   } finally {
     await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {});
     await session.detach().catch(() => {});

@@ -10,7 +10,8 @@ import { actor, check, distance, frameSample, linked, mutuallyPresent, need, rec
 const LIVE = 'https://game.apps.co.carloperottino.com';
 const worldSteps = ['initial-shared-world', 'two-guests', 'desktop-movement', 'desktop-independent-aim', 'desktop-fire', 'phone-drive-without-fire', 'phone-touch-combination', 'duel-death-respawn', 'desktop-reconnect', 'desktop-reconnect-post-control', 'desktop-frame-pacing', 'phone-frame-pacing'];
 const manualSteps = ['visual-fun-accessibility', 'account-journey', 'progress-persistence', 'account-recovery', 'admin-authorization'];
-const plannedWorldSteps = (cfg) => cfg.botCombat ? [...worldSteps, 'bot-combat-death-respawn', 'bot-combat-post-respawn-control'] : worldSteps;
+const plannedWorldSteps = (cfg) => cfg.botCombat ? [...worldSteps, 'bot-combat-death-respawn', 'bot-combat-post-respawn-control'] :
+  cfg.controlsRetest ? [...worldSteps.filter((id) => id !== 'duel-death-respawn' && !id.endsWith('-frame-pacing')), 'compressed-world'] : worldSteps;
 const variant = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true,
@@ -20,7 +21,7 @@ const variant = {
 function config(argv) {
   const { values } = parseArgs({ args: argv, options: { mode: { type: 'string', default: 'live' }, origin: { type: 'string', default: LIVE },
     'expect-sha': { type: 'string' }, 'controlled-duel': { type: 'boolean' }, 'force-fallback': { type: 'boolean' },
-    'stage-ip': { type: 'string' }, 'bot-combat': { type: 'boolean' },
+    'stage-ip': { type: 'string' }, 'bot-combat': { type: 'boolean' }, 'controls-retest': { type: 'boolean' },
     adapter: { type: 'string' }, out: { type: 'string' } } });
   const origin = new URL(values.origin);
   const loopback = origin.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname);
@@ -32,8 +33,10 @@ function config(argv) {
     isIPv4(values['stage-ip']), 'stage-map-requires-canonical-tls-integration');
   check(!values['bot-combat'] || values.mode === 'integration' && (loopback || values['stage-ip']),
     'bot-combat-requires-loopback-or-verified-stage');
+  check(!values['controls-retest'] || values.mode === 'integration' && loopback && values['expect-sha'] &&
+    !values['bot-combat'] && !values['controlled-duel'] && !values['force-fallback'], 'controls-retest-requires-exact-loopback');
   return { mode: values.mode, origin: origin.origin, sha: values['expect-sha'], controlledDuel: values['controlled-duel'],
-    forceFallback: values['force-fallback'], stageIp: values['stage-ip'], botCombat: values['bot-combat'],
+    forceFallback: values['force-fallback'], stageIp: values['stage-ip'], botCombat: values['bot-combat'], controlsRetest: values['controls-retest'],
     adapterFile: values.adapter, out: values.out };
 }
 
@@ -173,6 +176,14 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       ids.d = a.self; ids.p = b.self;
     })) return;
 
+    if (cfg.controlsRetest) await run('compressed-world', async () => {
+      need(adapter.binarySnapshots, 'compressed-observer-not-provided');
+      return until(async () => {
+        const desktopSnapshots = adapter.binarySnapshots(d), phoneSnapshots = adapter.binarySnapshots(p);
+        return desktopSnapshots >= 3 && phoneSnapshots >= 3 && { desktopSnapshots, phoneSnapshots };
+      }, 'gzip-snapshots-not-seen-on-both');
+    });
+
     await run('phone-drive-without-fire', async () => {
       need(adapter.driveTouch, 'touch-drive-mapping-missing');
       return confirmedDrive(p, d, ids.p,
@@ -238,13 +249,15 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       need(adapter.driveAimFireTouch, 'touch-controls-mapping-missing');
       await quietForFire(p, ids);
       const before = check(await fromPeer(d, ids.p), 'phone-actor-missing-on-desktop');
-      await touch(p, (send) => adapter.driveAimFireTouch(p, send));
+      const touchMetrics = await touch(p, (send) => adapter.driveAimFireTouch(p, send, { orthogonalAim: cfg.controlsRetest }));
+      const aimVsTranslation = (after) => turn(after, { aim: Math.atan2(after.y - before.y, after.x - before.x) });
       const combined = await until(async () => {
         const now = await fromPeer(d, ids.p);
-        return now && now.alive && now.life === before.life && distance(before, now) >= moveMin && turn(before, now) >= aimMin && now.shots > before.shots && now;
+        return now && now.alive && now.life === before.life && distance(before, now) >= moveMin && turn(before, now) >= aimMin &&
+          now.shots > before.shots && (!cfg.controlsRetest || aimVsTranslation(now) >= 1) && now;
       }, 'touch-drive-aim-fire-not-seen');
-      return { worldUnitsMoved: Math.round(distance(before, combined)), angleChangeRad: +turn(before, combined).toFixed(2),
-        uniqueProjectilesSeen: combined.shots - before.shots };
+      return { ...touchMetrics, worldUnitsMoved: Math.round(distance(before, combined)), angleChangeRad: +turn(before, combined).toFixed(2),
+        uniqueProjectilesSeen: combined.shots - before.shots, ...(cfg.controlsRetest ? { aimVsTranslationRad: +aimVsTranslation(combined).toFixed(2) } : {}) };
     });
 
     if (cfg.botCombat) {
@@ -273,7 +286,7 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
         return confirmedDrive(d, p, ids.d, adapter.driveDesktop, 'bot-encounter-return-to-control-not-seen');
       });
-    } else await run('duel-death-respawn', async () => {
+    } else if (!cfg.controlsRetest) await run('duel-death-respawn', async () => {
       need(cfg.mode !== 'live' || cfg.controlledDuel, 'controlled-live-duel-window-not-confirmed');
       need(adapter.duel, 'duel-mapping-missing');
       need(adapter.killsBetween, 'duel-credit-observer-missing');
@@ -307,50 +320,69 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
     try {
       const rejoined = await run('desktop-reconnect', async () => {
         need(adapter.socketPath && /^\/[^?#]*$/.test(adapter.socketPath), 'socket-reconnect-mapping-missing');
-        const context = recoveryContext = await browser.newContext(variant.desktop);
-        const gate = await wsGate(context, cfg.origin, adapter.socketPath);
-        const temp = await context.newPage();
-        temp.setDefaultTimeout(5_000);
-        await adapter.observe?.(temp, cfg.origin);
-        await temp.goto(`${cfg.origin}/`, { waitUntil: 'domcontentloaded', timeout: 12_000 });
-        await adapter.enterGuest(temp, 'reconnect');
+        const context = cfg.controlsRetest ? desktop.context : (recoveryContext = await browser.newContext(variant.desktop));
+        const gate = cfg.controlsRetest ? null : await wsGate(context, cfg.origin, adapter.socketPath);
+        const temp = cfg.controlsRetest ? d : await context.newPage();
+        if (gate) {
+          temp.setDefaultTimeout(5_000);
+          await adapter.observe?.(temp, cfg.origin);
+          await temp.goto(`${cfg.origin}/`, { waitUntil: 'domcontentloaded', timeout: 12_000 });
+          await adapter.enterGuest(temp, 'reconnect');
+        }
         const before = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.active && mutuallyPresent(a, b) && [a, b];
+          return (!gate || gate.active) && mutuallyPresent(a, b) && [a, b];
         }, 'reconnect-guest-not-linked');
         let navigations = 0;
         temp.on('framenavigated', (frame) => { if (frame === temp.mainFrame()) navigations++; });
-        const actions = gate.attempts;
+        const actions = gate?.attempts;
+        if (cfg.controlsRetest) await temp.bringToFront();
         const start = performance.now();
-        await gate.drop();
+        await (gate ? gate.drop() : context.setOffline(true));
         let signalled;
         try {
-          signalled = await until(async () => adapter.reconnecting ? adapter.reconnecting(temp) : (await read(temp))?.connected === false,
+          signalled = await until(async () => !gate ? (await temp.evaluate(() => navigator.onLine === false)) &&
+            await temp.locator('#connection[data-state="offline"]').isVisible() &&
+            await temp.locator('#deploy-title').filter({ hasText: /^Device offline$/ }).isVisible() :
+            adapter.reconnecting ? adapter.reconnecting(temp) : (await read(temp))?.connected === false,
             'disconnect-not-signalled', { ms: 5_000 }).catch(() => false);
+          const holdStart = gate ? before[1] : check(await read(p), 'offline-peer-missing-at-hold-start');
           await sleep(1_250);
           const peer = await read(p);
-          check(peer?.connected && peer.self === before[1].self && peer.world === before[1].world && peer.tick > before[1].tick,
+          check(peer?.connected && peer.self === before[1].self && peer.world === before[1].world && peer.tick > holdStart.tick,
             'control-peer-did-not-stay-connected');
-        } finally { gate.restore(); }
+        } finally {
+          if (gate) gate.restore();
+          else await context.setOffline(false);
+        }
+        const restoredAt = performance.now();
         const resumed = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.attempts > actions && mutuallyPresent(a, b) && a.world === before[0].world && a.tick > before[0].tick && a;
+          return (!gate || gate.attempts > actions) && mutuallyPresent(a, b) && a.world === before[0].world && a.tick > before[0].tick &&
+            (gate || (await temp.evaluate(() => navigator.onLine === true) && await temp.locator('#connection[data-state="live"]').isVisible() &&
+              adapter.binarySnapshots?.(temp) > 0)) && a;
         }, 'automatic-live-rejoin-failed', { ms: 15_000 });
         check(navigations === 0, 'reconnect-required-navigation');
         check(signalled, 'disconnect-not-signalled');
-        recovered = { page: temp, id: resumed.self, start };
+        recovered = { page: temp, id: resumed.self, start, restoredAt };
         return { msFromDropToSharedState: Math.round(performance.now() - start), sameGuestActor: resumed.self === before[0].self,
-          visibleDisconnectChecked: typeof adapter.reconnecting === 'function' };
+          visibleDisconnectChecked: !gate || typeof adapter.reconnecting === 'function',
+          ...(!gate ? { browserOfflineThenOnline: true, peerAdvancedWhileOffline: true, compressedAfterRejoin: true,
+            msFromOnlineToSharedState: Math.round(performance.now() - restoredAt) } : {}) };
       });
       if (rejoined) await run('desktop-reconnect-post-control', async () => {
         need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
         const movement = await confirmedDrive(recovered.page, p, recovered.id, adapter.driveDesktop, 'reconnected-movement-not-seen', 2);
-        return { ...movement, msFromDropToVerifiedPlay: Math.round(performance.now() - recovered.start) };
+        const now = performance.now();
+        return { ...movement, msFromDropToVerifiedPlay: Math.round(now - recovered.start),
+          ...(cfg.controlsRetest ? { msFromOnlineToVerifiedPlay: Math.round(now - recovered.restoredAt) } : {}) };
       });
     } finally { await recoveryContext?.close(); }
 
-    await run('desktop-frame-pacing', () => frameSample(d));
-    await run('phone-frame-pacing', () => frameSample(p));
+    if (!cfg.controlsRetest) {
+      await run('desktop-frame-pacing', () => frameSample(d));
+      await run('phone-frame-pacing', () => frameSample(p));
+    }
   } finally {
     for (const id of plannedWorldSteps(cfg)) if (!steps.has(id)) r.blocked(id, 'earlier-journey-check-did-not-pass');
   }
@@ -361,6 +393,7 @@ async function main() {
   const r = recorder(process.env.QA_PROGRESS === '1' ? ({ id, status, code, elapsedMs }) =>
     process.stderr.write(`${id}: ${status}${code ? ` (${code})` : ''}${elapsedMs === undefined ? '' : ` ${elapsedMs}ms`}\n`) : undefined);
   const report = { schema: 1, time: new Date().toISOString(), mode: cfg.mode, origin: cfg.origin,
+    ...(cfg.controlsRetest ? { scope: 'controls-and-offline-retest' } : {}),
     ...(cfg.forceFallback ? { forcedWebGLDisabled: true } : {}),
     ...(cfg.stageIp ? { browserDnsOverriddenForTlsStage: true } : {}),
     ...(cfg.sha ? { expectedRevision: cfg.sha } : {}), steps: r.steps };

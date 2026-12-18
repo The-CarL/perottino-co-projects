@@ -105,12 +105,18 @@ async function desktopMovement(page, rotate = false) {
   await pressFor(page, [key], limit(clearance * 3.5, 425, 820), rotate ? () => distinctAim(page, pose, screen) : undefined);
 }
 
-async function touchMovement(page, send) {
+async function touchMovement(page, send, { orthogonalAim = false } = {}) {
   await page.bringToFront();
   const pose = await liveSelf(page);
   const drive = centerOf(await boxOf(page, '#drive-pad'));
   const aim = centerOf(await boxOf(page, '#aim-pad'));
-  const vector = safeDrive(page, pose), opponent = rad(pose.aim + Math.PI * .68);
+  const vector = safeDrive(page, pose);
+  // In the controls retest, deliberately aim across the path instead of
+  // accepting an aim change that could just be the hull following movement.
+  const perpendicular = Math.atan2(vector.y, vector.x) + Math.PI / 2;
+  const heading = orthogonalAim ? [perpendicular, perpendicular + Math.PI]
+    .sort((a, b) => turn(pose, { aim: b }) - turn(pose, { aim: a }))[0] : pose.aim + Math.PI * .68;
+  const opponent = rad(heading);
   await send('touchStart', [{ id: 1, ...drive }, { id: 2, ...aim }]);
   await sleep(80);
   await send('touchMove', [

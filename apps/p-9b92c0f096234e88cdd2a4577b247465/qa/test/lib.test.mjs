@@ -75,13 +75,13 @@ test('touch requires overlapping movement; finally releases even on failure', as
   const a = { x: 20, y: 30, id: 0 }, b = { x: 30, y: 40, id: 1 };
   await assert.rejects(touch(page, (send) => send('touchMove', [a])), /multi-touch-overlap-not-exercised/);
   assert.deepEqual(seen.slice(-2), ['touchCancel', 'detach']);
-  await touch(page, async (send) => {
+  assert.deepEqual(await touch(page, async (send) => {
     await send('touchStart', [a, b]);
     await send('touchMove', [a, b]);
     await send('touchEnd', []);
-  });
+  }), { maxConcurrentMovingContacts: 2 });
   assert.deepEqual(seen.slice(-5), ['touchStart', 'touchMove', 'touchEnd', 'touchCancel', 'detach']);
   await assert.rejects(touch(page, (send) => send('touchStart', [a]), { minContacts: 1 }), /touch-movement-not-exercised/);
-  await touch(page, (send) => send('touchMove', [a]), { minContacts: 1 });
+  assert.deepEqual(await touch(page, (send) => send('touchMove', [a]), { minContacts: 1 }), { maxConcurrentMovingContacts: 1 });
   assert.deepEqual(seen.slice(-3), ['touchMove', 'touchCancel', 'detach']);
 });
