@@ -25,7 +25,7 @@ const identity = {
     return { revision, settings: config };
   },
 };
-const app = await createApp({ arena: createArena(), identity, origin, production, trustAlb: process.env.TRUST_ALB === '1', revision: process.env.RELEASE_SHA, metricNamespace: process.env.APP_METRICS_NAMESPACE,
+const app = await createApp({ arena: createArena(), identity, origin, production, trustAlb: process.env.TRUST_ALB === '1', revision: process.env.RELEASE_SHA, metricNamespace: process.env.APP_METRICS_NAMESPACE, maxPlayers: Number(process.env.ARENA_MAX_PLAYERS ?? 24),
   publicDir: fileURLToPath(new URL('public/', import.meta.url)) });
 app.server.listen(port, process.env.HOST || (production ? '0.0.0.0' : '127.0.0.1'), () => console.info(JSON.stringify({ event: 'arena.ready', port })));
 for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, () => {

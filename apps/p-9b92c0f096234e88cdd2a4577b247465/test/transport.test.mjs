@@ -133,3 +133,23 @@ test('career receives authoritative idempotency key and server-owned event delta
   assert.equal(row.subject, 'fixture-user'); assert.equal(row.kills, 1); assert.equal(row.deaths, 0);
   assert.match(row.matchId, /^[a-f0-9-]{36}$/);
 });
+
+test('snapshot compression is negotiated and preserves the same public wire state', async t => {
+  const { base } = await launch(t);
+  const encoded = new WebSocket(base.replace('http:', 'ws:') + '/ws', { origin: ORIGIN });
+  const { gunzipSync } = await import('node:zlib');
+  let jsonWelcome, compressed;
+  encoded.on('message', (frame, binary) => {
+    if (binary) compressed = JSON.parse(gunzipSync(frame).toString());
+    else {
+      const m = JSON.parse(frame.toString());
+      if (m.t === 'welcome') jsonWelcome = m;
+    }
+  });
+  await until(() => jsonWelcome);
+  encoded.send(JSON.stringify({ t: 'features', gzipSnapshots: true }));
+  await until(() => compressed);
+  assert.equal(compressed.t, 'snapshot');
+  assert.ok(compressed.tanks.some(p => p.id === jsonWelcome.id));
+  encoded.close();
+});

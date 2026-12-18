@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { gzipSync } from 'node:zlib';
 import { resolve } from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
 import { HttpError, headers, json, readJson, requestIp, safeOrigin, serveAsset, throttle } from './http.mjs';
@@ -17,12 +18,16 @@ const emptyCareer = () => ({ kills: 0, deaths: 0, seconds: 0, damage: 0 });
 
 function rejectSocket(socket, code, reason) {
   const body = `${reason}\n`;
-  if (socket.writable) socket.end(`HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  if (socket.writable) {
+    socket.end(`HTTP/1.1 ${code} ${reason}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    socket.setTimeout(500, () => socket.destroy());
+  }
   else socket.destroy();
 }
 
-export async function createApp({ arena, identity, origin, production = false, trustAlb = false, revision = 'local', publicDir = 'public', maxPlayers = 48, metricNamespace = '', log = console, csp } = {}) {
+export async function createApp({ arena, identity, origin, production = false, trustAlb = false, revision = 'local', publicDir = 'public', maxPlayers = 24, metricNamespace = '', log = console, csp } = {}) {
   if (!arena || !identity || !origin) throw new Error('Arena, identity and public origin are required');
+  if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 48) throw new Error('Invalid player cap');
   if (new URL(origin).origin !== origin || (production && !origin.startsWith('https://'))) throw new Error('Invalid configured origin');
   revision = cleanRevision(revision);
   const wsOrigin = origin.replace(/^http/, 'ws');
@@ -31,8 +36,10 @@ export async function createApp({ arena, identity, origin, production = false, t
   let configRevision = 0;
   const initial = await identity.loadConfig();
   if (initial) { arena.configure(initial.settings); configRevision = initial.revision; }
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false, skipUTF8Validation: false });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: { threshold: 1024, serverNoContextTakeover: false, clientNoContextTakeover: true, zlibDeflateOptions: { level: 1, memLevel: 5 }, concurrencyLimit: 8 }, skipUTF8Validation: false });
   const peers = new Map();
+  const upgradeSockets = new Set();
+  let checkingUpgrades = 0;
   const perIp = new Map();
   const careerQueue = new Map();
   let draining = false;
@@ -59,7 +66,7 @@ export async function createApp({ arena, identity, origin, production = false, t
   }
   async function admin(req, res) {
     if (req.method !== 'GET' && req.method !== 'PUT') throw new HttpError(405, 'Method not allowed.');
-    if (req.method === 'PUT' && !safeOrigin(req, origin)) throw new HttpError(403, 'Wrong origin.');
+    if ((req.method === 'PUT' || req.headers.origin !== undefined) && !safeOrigin(req, origin)) throw new HttpError(403, 'Wrong origin.');
     const session = await identity.getSession(req);
     if (!session) throw new HttpError(401, 'Sign in from the arena first.');
     if (session.admin !== true) throw new HttpError(403, 'An administrator account is required.');
@@ -77,7 +84,9 @@ export async function createApp({ arena, identity, origin, production = false, t
         if (err instanceof RangeError || err instanceof TypeError) throw new HttpError(400, "One or more gameplay settings are out of range.");
         throw err;
       }
-      const persisted = await identity.saveConfig(normalized, configRevision, session).catch(err => {
+      const current = await identity.getSession(req);
+      if (!current || current.admin !== true || current.subject !== session.subject) throw new HttpError(403, 'A current administrator session is required.');
+      const persisted = await identity.saveConfig(normalized, configRevision, current).catch(err => {
         if (err.name === 'ConditionalCheckFailedException' || err.status === 409) throw new HttpError(409, 'Settings changed. Refresh, then apply your edits.');
         if (err.status === 403 || err.status === 400) throw new HttpError(err.status, 'Settings were rejected.');
         throw err;
@@ -138,6 +147,7 @@ export async function createApp({ arena, identity, origin, production = false, t
     });
   });
   server.maxRequestsPerSocket = 2000;
+  server.maxConnections = Math.max(128, maxPlayers * 6);
 
   function releaseIp(ip) {
     const count = perIp.get(ip) || 0;
@@ -146,10 +156,14 @@ export async function createApp({ arena, identity, origin, production = false, t
   let pending = 0;
   server.on('upgrade', (req, socket, head) => {
     socket.on('error', () => {});
+    upgradeSockets.add(socket);
+    socket.once('close', () => upgradeSockets.delete(socket));
     const deny = (code, message) => { metrics.rejects++; rejectSocket(socket, code, message); };
     if (req.url !== '/ws') return deny(404, 'Not Found');
     if (req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket' || !safeOrigin(req, origin)) return deny(403, 'Forbidden');
     if (draining || peers.size + pending >= maxPlayers) return deny(503, 'Arena Full');
+    const hasCookie = Boolean(req.headers.cookie);
+    if (hasCookie && checkingUpgrades >= 12) return deny(503, 'Try Again');
     const ip = requestIp(req, trustAlb);
     if (!limiter(ip) || (perIp.get(ip) || 0) >= 10) return deny(429, 'Too Many Connections');
     perIp.set(ip, (perIp.get(ip) || 0) + 1);
@@ -167,8 +181,10 @@ export async function createApp({ arena, identity, origin, production = false, t
     };
     const onClose = () => clean();
     socket.once('close', onClose);
-    const hasCookie = Boolean(req.headers.cookie);
-    Promise.resolve(hasCookie ? identity.getSession(req) : null).catch(() => null).then(session => {
+    if (hasCookie) ++checkingUpgrades;
+    Promise.resolve().then(() => hasCookie ? identity.getSession(req) : null).catch(() => null).finally(() => {
+      if (hasCookie) --checkingUpgrades;
+    }).then(session => {
       if (finished || socket.destroyed) return;
       if (draining) { clean(); return deny(503, 'Try Again'); }
       let accepted = false;
@@ -184,11 +200,12 @@ export async function createApp({ arena, identity, origin, production = false, t
     });
   });
 
-  function send(ws, data) {
-    if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_BUFFER) ws.send(data, { compress: false }, () => {});
+  function send(ws, data, compress = false) {
+    if (ws.readyState === WebSocket.OPEN && ws.bufferedAmount < MAX_BUFFER) ws.send(data, { compress }, () => {});
   }
   function join(ws, req, ip, session) {
-    const id = randomUUID();
+    let id;
+    do { id = randomBytes(9).toString('base64url'); } while (peers.has(id));
     const profile = playerName(session, id);
     const subject = session?.subject || null;
     const now = performance.now();
@@ -213,6 +230,7 @@ export async function createApp({ arena, identity, origin, production = false, t
       if (binary) { ws.close(1003, 'Text required'); return; }
       let m;
       try { m = JSON.parse(packet.toString()); } catch { return; }
+      if (m?.t === 'features' && typeof m.gzipSnapshots === 'boolean') { peer.gzip = m.gzipSnapshots; return; }
       if (m?.t === 'ping' && Number.isFinite(m.ts)) { send(ws, JSON.stringify({ t: 'pong', ts: m.ts })); return; }
       if (m?.t !== 'input' || !Number.isSafeInteger(m.seq) || m.seq <= peer.seq || !Number.isFinite(m.mx) || !Number.isFinite(m.my) || !Number.isFinite(m.aim) || typeof m.fire !== 'boolean') return;
       if (Math.abs(m.mx) > 1.005 || Math.abs(m.my) > 1.005 || Math.abs(m.aim) > 10_000) return;
@@ -221,7 +239,7 @@ export async function createApp({ arena, identity, origin, production = false, t
       peer.lastInput = now;
       peer.intent = { seq: m.seq, mx: m.mx / magnitude, my: m.my / magnitude, aim: Math.atan2(Math.sin(m.aim), Math.cos(m.aim)), fire: m.fire };
     });
-    send(ws, JSON.stringify({ t: 'welcome', id, world: arena.world, profile, simHz: SIM_HZ }));
+    send(ws, JSON.stringify({ t: 'welcome', id, world: arena.world, profile, simHz: SIM_HZ }), true);
   }
 
   function flushCareer(peer) {
@@ -296,7 +314,13 @@ export async function createApp({ arena, identity, origin, production = false, t
       if (peers.size) {
         const data = JSON.stringify({ ...arena.snapshot(), t: 'snapshot', ts: Date.now(), events: recent });
         snapshotBytes = Buffer.byteLength(data);
-        for (const peer of peers.values()) send(peer.ws, data);
+        let gzipped;
+        for (const peer of peers.values()) {
+          if (peer.gzip) {
+            gzipped ??= gzipSync(data, { level: 1 });
+            send(peer.ws, gzipped);
+          } else send(peer.ws, data, true);
+        }
       }
     }
   }
@@ -309,7 +333,7 @@ export async function createApp({ arena, identity, origin, production = false, t
       if (peer.ws.readyState === WebSocket.OPEN) peer.ws.ping(undefined, false, () => {});
       if (peer.subject && !peer.checkingSession) {
         peer.checkingSession = true;
-        Promise.resolve(identity.getSession(peer.authReq)).then(current => {
+        Promise.resolve().then(() => identity.getSession(peer.authReq)).then(current => {
           if (!peers.has(peer.id)) return;
           if (current?.subject !== peer.subject) { peer.ws.close(4001, 'Session changed'); return; }
           const next = playerName(current, peer.id);
@@ -333,12 +357,20 @@ export async function createApp({ arena, identity, origin, production = false, t
     for (const timer of timers) clearInterval(timer);
     for (const peer of peers.values()) { flushCareer(peer); peer.ws.close(1012, 'Arena restarting'); }
     const end = new Promise(resolve => server.close(resolve));
-    const timeout = setTimeout(() => { for (const peer of peers.values()) peer.ws.terminate(); server.closeAllConnections(); }, 900);
+    const timeout = setTimeout(() => {
+      for (const socket of upgradeSockets) socket.destroy();
+      server.closeAllConnections();
+    }, 900);
     timeout.unref();
-    await writeCareer();
-    if (careerQueue.size) await writeCareer();
+    let writeDeadline;
+    await Promise.race([
+      (async () => { await writeCareer(); if (careerQueue.size) await writeCareer(); })(),
+      new Promise(resolve => { writeDeadline = setTimeout(resolve, 7500); writeDeadline.unref(); }),
+    ]);
+    clearTimeout(writeDeadline);
+    if (careerQueue.size) log.error(JSON.stringify({ event: 'arena.career_drain_incomplete', pending: careerQueue.size }));
     await end;
-    clearTimeout(timeout);
+    if (!upgradeSockets.size) clearTimeout(timeout);
     wss.close();
   }
   return { server, close, status };

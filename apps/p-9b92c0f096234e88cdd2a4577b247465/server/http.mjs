@@ -2,6 +2,7 @@ import { createReadStream, promises as fs } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
+import { isIP } from 'node:net';
 
 const zip = promisify(gzip);
 const compressedAssets = new Map();
@@ -24,7 +25,16 @@ export function requestIp(req, proxy) {
   // The project target security group accepts ingress only from the ALB. ALB appends
   // the actual address at the right; never accept a client-supplied leftmost value.
   const forwarded = proxy && req.headers['x-forwarded-for'];
-  return typeof forwarded === 'string' ? forwarded.split(',').at(-1).trim().slice(0, 80) : req.socket.remoteAddress || 'unknown';
+  const raw = typeof forwarded === 'string' ? forwarded.split(',').at(-1).trim() : '';
+  return canonicalIp(raw) || canonicalIp(req.socket.remoteAddress) || 'unknown';
+}
+
+function canonicalIp(value) {
+  if (typeof value !== 'string' || value.length > 51 || value.includes('%')) return '';
+  const family = isIP(value);
+  if (family === 4) return value;
+  if (family === 6) return new URL(`http://[${value}]`).hostname.slice(1, -1);
+  return '';
 }
 
 export async function readJson(req, limit = 4096) {
