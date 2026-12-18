@@ -307,7 +307,8 @@ function buildMap(map,groundTex,shadowTex,dustTex,compact){
   return group;
 }
 
-const ringGeo=new T.RingGeometry(.93,1,36);ringGeo.rotateX(-Math.PI/2);
+const ringGeo=new T.RingGeometry(.933,1,36);ringGeo.rotateX(-Math.PI/2);
+const ringBackdropGeo=new T.RingGeometry(.904,1.027,36);ringBackdropGeo.rotateX(-Math.PI/2);
 const dashGeo=new T.RingGeometry(.89,1,10,1,Math.PI*.12,Math.PI*.25);dashGeo.rotateX(-Math.PI/2);
 const markerGeo=new T.PlaneGeometry(1,1);
 const healthGeo=new T.PlaneGeometry(1,1);
@@ -352,6 +353,7 @@ function tankModel(role,shadowTex,skin,decal){
   const sh=new T.Mesh(markerGeo,new T.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false,opacity:.76}));sh.position.set(.13,.016,.28);sh.scale.set(4.2,4.35,1);sh.rotation.x=-Math.PI/2;root.add(sh);
   const ringMat=new T.MeshBasicMaterial({color:accent,transparent:true,opacity:mine?.64:.42,depthWrite:false,side:T.DoubleSide});
   const ring=new T.Mesh(ringGeo,ringMat);ring.position.y=.055;ring.scale.setScalar(mine?1.82:1.74);root.add(ring);
+  if(mine){const backing=new T.Mesh(ringBackdropGeo,new T.MeshBasicMaterial({color:0x20312a,transparent:true,opacity:.87,depthWrite:false,side:T.DoubleSide}));backing.position.y=.044;backing.scale.setScalar(1.82);root.add(backing);ring.renderOrder=2;}
   const dashMat=new T.MeshBasicMaterial({color:accent,transparent:true,opacity:.82,depthWrite:false,side:T.DoubleSide});
   for(let i=0;i<4;i++){const dash=new T.Mesh(dashGeo,dashMat);dash.rotation.y=i*Math.PI/2;dash.position.y=.069;dash.scale.setScalar(mine?1.84:1.76);hull.add(dash);}
   let b=new Batch();
@@ -406,7 +408,7 @@ function tankModel(role,shadowTex,skin,decal){
 function clearGroup(group){
   const mats=new Set(),maps=new Set(),geos=new Set();
   group.traverse(o=>{if(o.material){mats.add(o.material);if(o.material.map)maps.add(o.material.map);}if(o.geometry)geos.add(o.geometry);if(o.isInstancedMesh)o.dispose();});
-  const shared=new Set([boxGeo,cylGeo,bevelGeo,rockA,rockB,ringGeo,dashGeo,markerGeo,healthGeo,starGeo]);
+  const shared=new Set([boxGeo,cylGeo,bevelGeo,rockA,rockB,ringGeo,ringBackdropGeo,dashGeo,markerGeo,healthGeo,starGeo]);
   for(const g of geos)if(!shared.has(g))g.dispose();for(const m of mats)m.dispose();
   return maps;
 }
@@ -659,7 +661,9 @@ function fallbackView(original){
       const own=t.id===me,accent=t.shield>.08?'#bfeddf':own?'#87e9d1':'#f8976e',palette=paints[t.skin]||(own?[0x6d9a82,0x88aa91]:[0xa16f55,0xb48769]);
       const h=t.heading??0,a=own&&Number.isFinite(localAim)?localAim:t.aim??h;
       g.globalAlpha=.67;g.drawImage(shadow.image,x-unit*1.68+.21,y-unit*1.35+.21,unit*3.36,unit*2.83);g.globalAlpha=.86;
-      g.strokeStyle=accent;g.lineWidth=.095;g.beginPath();g.ellipse(x,y,unit*1.66,unit*1.66*COS,0,0,TAU);g.stroke();g.globalAlpha=1;
+      g.beginPath();g.ellipse(x,y,unit*1.66,unit*1.66*COS,0,0,TAU);
+      if(own){g.strokeStyle='#263d34';g.lineWidth=.29;g.stroke();}
+      g.strokeStyle=accent;g.lineWidth=own?.139:.095;g.stroke();g.globalAlpha=1;
       if(!reduced&&Math.hypot(t.vx||0,t.vy||0)>42){
         const trail=.75+Math.sin(clock*.011+x)*.20,dist=unit*(1.5+trail*.3);
         g.globalAlpha=trail*.38;
