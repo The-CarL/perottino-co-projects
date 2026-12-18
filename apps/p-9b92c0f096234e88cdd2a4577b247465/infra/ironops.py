@@ -704,16 +704,36 @@ class Project:
                    'ResourceRecords': [{'Value': self.s['alb_dns'] + '.'}]}
         return same, desired
 
-    def publish_dns(self):
+    def browser_evidence(self, path, revision, public):
+        try:
+            x = json.loads(path.read_text())
+            at = datetime.fromisoformat(x['at'])
+            age = datetime.now(timezone.utc) - at
+            valid = (
+                isinstance(x, dict) and x['origin'] == ORIGIN and x['sha'] == revision['sha']
+                and x['revision'] == revision['arn'] and x['publicDns'] is public
+                and timedelta(seconds=-10) <= age <= timedelta(hours=1)
+                and x['desktopAndMobileTwoGuestsInSameArena'] is True and x['renderedCanvas'] is True
+                and x['desktopInputMovedAuthoritativeTank'] is True and x['uncaughtClientExceptions'] == 0
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            valid = False
+        if not valid:
+            raise RuntimeError('Expected recent passing browser-smoke JSON for this origin, revision and DNS mode')
+        return x
+
+    def publish_dns(self, evidence):
         if self.s.get('verified', {}).get('mode') != 'production':
             raise RuntimeError('No verified production revision; no DNS change')
         if self.s.get('runtime_dependencies_verified', {}).get('revision') != self.s['verified']['arn']:
             raise RuntimeError('No task-role secret/table read evidence for exact production revision; no DNS change')
+        browser = self.browser_evidence(evidence, self.s['verified'], public=False)
         self.check_dependencies()
         s = self.service()
         if s['taskDefinition'] != self.s['verified']['arn'] or self.s['candidate'] != self.s['verified']:
             raise RuntimeError('Production revision changed since pre-DNS smoke')
         self.await_release(self.s['verified'])
+        self.running(self.s['verified'])
         same, desired = self.dns_record()
         zone = env('ZONE_ID')
         if same:
@@ -725,7 +745,8 @@ class Project:
             r = cli('route53', 'change-resource-record-sets', data={'HostedZoneId': zone,
                 'ChangeBatch': {'Comment': 'Iron Meridian verified production launch',
                     'Changes': [{'Action': 'CREATE', 'ResourceRecordSet': desired}]}})['ChangeInfo']
-            self.save(dns={'zone': zone, 'record': desired, 'change_id': r['Id']})
+            self.save(dns={'zone': zone, 'record': desired, 'change_id': r['Id']},
+                      pre_dns_browser={'at': browser['at'], 'revision': browser['revision']})
         cli('route53', 'wait', 'resource-record-sets-changed', '--id', self.s['dns']['change_id'])
         print('Game CNAME is INSYNC; verify the public resolver and a fresh browser', flush=True)
 
@@ -759,12 +780,24 @@ class Project:
                 raise RuntimeError('Game DNS disagrees with deployment inventory')
         log = smoke_endpoint(dial, revision)
         if revision['mode'] == 'production':
-            p = self.s.get('verified')
-            history = self.s.get('public_history', [])
-            if public and (not history or history[-1]['revision']['arn'] != revision['arn']):
-                history = (history + [{'revision': revision, 'at': self.now}])[-10:]
-            self.save(verified=revision, public_history=history)
+            self.save(verified=revision)
         self.save(last_smoke={'task': task, 'revision': revision, 'public_dns': public, 'at': self.now, 'checks': log})
+
+    def accept_release(self, evidence):
+        self.check_dependencies()
+        s = self.service()
+        revision = self.revision(s['taskDefinition'])
+        if revision['mode'] != 'production' or revision != self.s.get('candidate'):
+            raise RuntimeError('Acceptance requires the active production candidate')
+        browser = self.browser_evidence(evidence, revision, public=True)
+        if self.s.get('runtime_dependencies_verified', {}).get('revision') != revision['arn']:
+            raise RuntimeError('No task-role secret/table read evidence for this production revision')
+        self.smoke(revision, public=True)
+        history = self.s.get('public_history', [])
+        if not history or history[-1]['revision']['arn'] != revision['arn']:
+            history = (history + [{'revision': revision, 'at': self.now, 'browser_at': browser['at']}])[-10:]
+        self.save(public_history=history)
+        print(f"Accepted production release {revision['sha']} as a known-good rollback candidate", flush=True)
 
     def rollback(self):
         self.check_dependencies()
@@ -1103,8 +1136,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inventory', type=Path, required=True)
     sub = p.add_subparsers(dest='operation', required=True)
-    for op in ('provision', 'repository', 'publish-dns', 'rollback', 'restart', 'monitor', 'verify-runtime'):
+    for op in ('provision', 'repository', 'rollback', 'restart', 'monitor', 'verify-runtime'):
         sub.add_parser(op)
+    for op in ('publish-dns', 'accept-release'):
+        sub.add_parser(op).add_argument('--browser-evidence', type=Path, required=True)
     sm = sub.add_parser('smoke')
     sm.add_argument('--public', action='store_true')
     report = sub.add_parser('report')
@@ -1128,7 +1163,9 @@ def main():
             p.error('Only production deploys require --config')
         project.deploy(args.sha, args.mode, args.config, args.new_revision)
     elif args.operation == 'publish-dns':
-        project.publish_dns()
+        project.publish_dns(args.browser_evidence)
+    elif args.operation == 'accept-release':
+        project.accept_release(args.browser_evidence)
     elif args.operation == 'smoke':
         project.smoke(project.revision(project.s['candidate']['arn']), public=args.public)
     elif args.operation == 'rollback':

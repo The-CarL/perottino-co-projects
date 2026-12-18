@@ -15,6 +15,8 @@ assert(/^[0-9a-f]{40}$/.test(sha ?? ''), 'Supply the exact release SHA');
 assert(['public', 'pre-dns'].includes(mode), 'Usage: browser-smoke.mjs SHA public|pre-dns INVENTORY [restart]');
 const state = JSON.parse(await readFile(inventory, 'utf8'));
 assert.equal(state.host, host);
+assert.equal(state.candidate?.mode, 'production');
+assert.equal(state.candidate?.sha, sha, 'Browser must check the selected production candidate');
 if (mode === 'public') assert(state.dns, 'Requires owned public DNS');
 const resolver = mode === 'pre-dns' ? (await lookup(state.alb_dns, { family: 4 })).address : null;
 const require = createRequire(import.meta.url);
@@ -96,7 +98,7 @@ try {
   let recovered = false;
   if (restartFlag === 'restart') {
     const fn = fileURLToPath(new URL('./ironops.py', import.meta.url));
-    const restart = spawn('python3', [fn, '--inventory', inventory, 'restart'], { stdio: ['ignore', 'inherit', 'inherit'] });
+    const restart = spawn('python3', [fn, '--inventory', inventory, 'restart'], { stdio: ['ignore', process.stderr, 'inherit'] });
     const exited = new Promise((resolve, reject) => {
       restart.once('error', reject);
       restart.once('exit', code => code === 0 ? resolve() : reject(new Error(`ECS restart exited ${code}`)));
@@ -106,7 +108,8 @@ try {
       a.recent.includes(b.id) && b.recent.includes(a.id))]);
     recovered = true;
   }
-  console.log(JSON.stringify({ origin, sha, publicDns: mode === 'public',
+  assert(clients.every(c => c.errors === 0), 'No uncaught exceptions during play and recovery');
+  console.log(JSON.stringify({ origin, sha, revision: state.candidate.arn, at: new Date().toISOString(), publicDns: mode === 'public',
     desktopAndMobileTwoGuestsInSameArena: true, renderedCanvas: true, desktopInputMovedAuthoritativeTank: true,
     rejoinedAfterTaskReplacement: recovered, uncaughtClientExceptions: clients.reduce((n, c) => n + c.errors, 0) }));
 } finally {
