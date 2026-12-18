@@ -25,7 +25,7 @@ function rejectSocket(socket, code, reason) {
   else socket.destroy();
 }
 
-export async function createApp({ arena, identity, origin, production = false, trustAlb = false, revision = 'local', publicDir = 'public', maxPlayers = 24, metricNamespace = '', log = console, csp } = {}) {
+export async function createApp({ arena, identity, origin, production = false, trustAlb = false, revision = 'local', publicDir = 'public', maxPlayers = 24, metricNamespace = '', log = console, csp, heartbeatMs = 15_000 } = {}) {
   if (!arena || !identity || !origin) throw new Error('Arena, identity and public origin are required');
   if (!Number.isInteger(maxPlayers) || maxPlayers < 1 || maxPlayers > 48) throw new Error('Invalid player cap');
   if (new URL(origin).origin !== origin || (production && !origin.startsWith('https://'))) throw new Error('Invalid configured origin');
@@ -334,6 +334,13 @@ export async function createApp({ arena, identity, origin, production = false, t
       if (peer.ws.readyState === WebSocket.OPEN) peer.ws.ping(undefined, false, () => {});
       if (peer.subject && !peer.checkingSession) {
         peer.checkingSession = true;
+        // An unverifiable account cannot keep using an authenticated socket
+        // indefinitely. A reconnect can still enter the public arena as a guest.
+        const requireFreshAccount = () => {
+          if (peer.kind === 'account' && peers.has(peer.id)) peer.ws.close(1013, 'Account check unavailable');
+        };
+        const deadline = setTimeout(requireFreshAccount, 3500);
+        deadline.unref();
         Promise.resolve().then(() => identity.getSession(peer.authReq)).then(current => {
           if (!peers.has(peer.id)) return;
           if (current?.subject !== peer.subject) { peer.ws.close(4001, 'Session changed'); return; }
@@ -342,11 +349,14 @@ export async function createApp({ arena, identity, origin, production = false, t
             peer.profile = next;
             arena.setProfile(peer.id, next);
           }
-        }).catch(() => {}).finally(() => { peer.checkingSession = false; });
+        }).catch(requireFreshAccount).finally(() => {
+          clearTimeout(deadline);
+          peer.checkingSession = false;
+        });
       }
     }
   }
-  const timers = [setInterval(simulate, FRAME_MS / 2), setInterval(heartbeat, 15_000), setInterval(() => {
+  const timers = [setInterval(simulate, FRAME_MS / 2), setInterval(heartbeat, heartbeatMs), setInterval(() => {
     for (const peer of peers.values()) flushCareer(peer);
     void writeCareer();
   }, 45_000), setInterval(writeMetrics, 60_000)];

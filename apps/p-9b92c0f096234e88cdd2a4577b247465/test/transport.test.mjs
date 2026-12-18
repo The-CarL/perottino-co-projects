@@ -6,8 +6,8 @@ import { createApp } from '../server/app.mjs';
 
 const ORIGIN = 'https://game.apps.example.test';
 const OLD = { botCount: 4, movementSpeed: 36 };
-const fixtureAdmin = { subject: 'fixture-admin', admin: true, profile: { name: 'Operator', skin: 'desert' } };
-const fixtureUser = { subject: 'fixture-user', admin: false, profile: { name: 'Scout', skin: 'desert' } };
+const fixtureAdmin = { kind: 'account', subject: 'fixture-admin', admin: true, profile: { name: 'Operator', skin: 'desert' } };
+const fixtureUser = { kind: 'account', subject: 'fixture-user', admin: false, profile: { name: 'Scout', skin: 'desert' } };
 const STUB_LOG = { info() {}, error() {} };
 
 function fixtureArena() {
@@ -132,6 +132,27 @@ test('career receives authoritative idempotency key and server-owned event delta
   const row = await until(() => identity.writes[0]);
   assert.equal(row.subject, 'fixture-user'); assert.equal(row.kills, 1); assert.equal(row.deaths, 0);
   assert.match(row.matchId, /^[a-f0-9-]{36}$/);
+});
+
+test('an unverifiable account websocket closes without interrupting the guest arena', async t => {
+  const identity = fixtureIdentity(), original = identity.getSession;
+  let unavailable = false;
+  identity.getSession = async req => {
+    if (unavailable) throw new Error('fixture recovery fence/backend unavailable');
+    return original(req);
+  };
+  const { base } = await launch(t, { identity, heartbeatMs: 125 });
+  const guest = connect(base), account = connect(base, { headers: { cookie: 'fixture=user' } });
+  let closeCode;
+  account.ws.on('close', code => { closeCode = code; });
+  const welcome = await until(() => account.received.find(m => m.t === 'welcome'));
+  await until(() => guest.received.find(m => m.t === 'snapshot' && m.tanks.some(p => p.id === welcome.id)));
+  unavailable = true;
+  assert.equal(await until(() => closeCode), 1013);
+  await until(() => guest.received.findLast(m => m.t === 'snapshot')?.tanks.every(p => p.id !== welcome.id));
+  guest.ws.send(JSON.stringify({ t: 'ping', ts: 90 }));
+  await until(() => guest.received.find(m => m.t === 'pong' && m.ts === 90));
+  guest.ws.close();
 });
 
 test('snapshot compression is negotiated and preserves the same public wire state', async t => {
