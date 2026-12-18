@@ -268,6 +268,11 @@ h1, h2, p, dl, dd, ul { margin: 0; }
 
 #arena:focus-visible { outline-offset: -3px; }
 
+/* Canvas2D can repaint the whole field as the camera tracks the tank. Isolate
+   those paints from the surrounding controls and telemetry on the CPU path. */
+.viewport:has(> #arena[data-renderer="canvas3d"]) { contain: paint; }
+#arena[data-renderer="canvas3d"] { will-change: transform; }
+
 #world-labels {
   position: absolute;
   inset: 0;

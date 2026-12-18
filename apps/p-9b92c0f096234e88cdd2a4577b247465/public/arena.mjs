@@ -24,7 +24,7 @@ function applyMotion(enabled){accountReduceMotion=enabled===true;shell.toggleAtt
 reducedMotion.addEventListener?.('change',()=>applyMotion(accountReduceMotion));
 let ident=null,world=null,profile=null,mode=null,netState='linking',joinedAt=0,lossAt=0,lastUi=0,lastScore=0,lastMini=0,lastRender=0,lastVisualFire=-Infinity;
 let aim=0,aimInput=null,aimPosition=null,left={x:0,y:0},right={x:0,y:0},pointerFire=null,fireTap=false,firePad=false,startingIntent=false,impactTimer,firePointer=null;
-let visualFireImpulse=0,lastFirePacket=0,showOwnTagUntil=0,lastTouchArea=0,touchAiming=false,previousSelf=null;
+let lastFirePacket=0,showOwnTagUntil=0,lastTouchArea=0,touchAiming=false,previousSelf=null;
 let rosterKey='',scoreKey='',mapRev=0,preferSound=true;
 let reconnectLockedUntil=0,snapshotRtt=null;
 const launchAt=performance.now();
@@ -146,7 +146,7 @@ function snapshot(s,received){
     if(e.type==='fire'){
       const p=all.get(e.owner),mine=e.owner===ident;
       if(p&&(mine||vis)&&(!mine||received-lastVisualFire>230)){view.flash(p.x,p.y,e.angle??p.aim);sound.play('fire',mine?1:near*.46);}
-      if(mine){visualFireImpulse=1;lastFirePacket=received;}
+      if(mine)lastFirePacket=received;
     }else if(e.type==='kill'){
       const mine=e.killer===ident,victim=e.victim===ident;pushFeed(resolve(e.killer),resolve(e.victim),mine||victim);
       if(vis||victim||mine){if(Number.isFinite(x)&&Number.isFinite(y))view.flash(x,y,0,'kill');sound.play('kill',victim?.9:mine?.64:near*.58);}
@@ -190,15 +190,21 @@ function dashboard(s,now){
   const respawn=(p.respawn||0)>0||p.hp<=0;
   setText(ui.callsign,p.name||profile?.name||'Operator');
   const hp=Math.max(0,Math.round(p.hp||0)),max=Math.max(1,Math.round(p.maxHp||100)),hpFrac=clamp(hp/max,0,1);
-  setText(ui['hp-text'],`${hp} / ${max}`);ui['hp-fill']?.style.setProperty('width',`${hpFrac*100}%`);
-  if(ui['hp-fill'])ui['hp-fill'].dataset.level=hpFrac<.34?'danger':hpFrac<.64?'caution':'nominal';
+  setText(ui['hp-text'],`${hp} / ${max}`);
+  const fill=ui['hp-fill'];
+  if(fill){
+    const width=`${hpFrac*100}%`,level=hpFrac<.34?'danger':hpFrac<.64?'caution':'nominal';
+    if(fill.style.width!==width)fill.style.width=width;
+    if(fill.dataset.level!==level)fill.dataset.level=level;
+  }
   setText(ui['kill-count'],String(p.kills||0).padStart(2,'0'));setText(ui['death-count'],String(p.deaths||0).padStart(2,'0'));
   setText(ui['online-count'],String(s.tanks.filter(a=>!a.bot).length).padStart(2,'0'));
   setText(ui['match-time'],formatTime(Math.max(0,now-joinedAt)*.001));
   if(netState==='live'){
     const condition=respawn?'REDEPLOYING':p.shield>.08?'SPAWN SHIELD':hpFrac<.34?'CRITICAL':'ACTIVE';
     setText(ui['status-label'],condition);
-    shell.dataset.player=respawn?'respawn':hpFrac<.34?'critical':'active';
+    const state=respawn?'respawn':hpFrac<.34?'critical':'active';
+    if(shell.dataset.player!==state)shell.dataset.player=state;
     if(respawn)callout('Rearm in progress',`Back in the field in ${Math.max(1,Math.ceil(p.respawn||0))}s.`);
     else if(!ui['deploy-callout']?.hidden)callout();
   }
@@ -307,7 +313,7 @@ function inputPacket(now){
     // An isolated, locally triggered muzzle response softens network delay.
     // Projectiles, damage, and repeated shots still come from the server.
     if(wantsFire&&startingIntent&&(!lastFirePacket||now-lastFirePacket>1250)&&now-lastVisualFire>400){
-      view.flash(self.x,self.y,aim);sound.play('fire',.76);haptic(11);lastVisualFire=now;visualFireImpulse=1;
+      view.flash(self.x,self.y,aim);sound.play('fire',.76);haptic(11);lastVisualFire=now;
     }
     startingIntent=false;
   }
@@ -361,7 +367,6 @@ function frame(now){
   view.draw(sample.tanks,sample.shots,{me:ident,aim:aimPosition,localAim:aim,clock:now,reduced:prefersStill()});
   worldTags(sample.tanks,now);drawMinimap(live.last,now);
   if(now-lastUi>91){lastUi=now;dashboard(live.last,now);}
-  if(visualFireImpulse>0){visualFireImpulse=Math.max(0,visualFireImpulse-.28);shell.style.setProperty('--fire-pulse',String(visualFireImpulse));}
 }
 setMode(touchMode.matches?'touch':'desktop');
 if(!canvas.hasAttribute('tabindex'))canvas.tabIndex=0;
