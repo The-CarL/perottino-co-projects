@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import socket
 import ssl
 import subprocess
@@ -81,6 +82,7 @@ class Project:
         self.p = state_path
         self.s = json.loads(self.p.read_text()) if self.p.exists() else {}
         self.lock = threading.Lock()
+        self.checked_work_role = None
         self.id = cli('sts', 'get-caller-identity')
         self.account = self.id['Account']
         self.name = env('AWS_PREFIX') + SUFFIX
@@ -511,7 +513,62 @@ class Project:
             for f in fs:
                 f.result()
 
-    def revision(self, arn):
+    def work_task_role_parameters(self):
+        return ('/factory/' + env('AWS_SCOPE') + '/work/', {
+            'Version': '2012-10-17',
+            'Statement': [{'Effect': 'Allow', 'Principal': {'Service': 'ecs-tasks.amazonaws.com'},
+                           'Action': 'sts:AssumeRole', 'Condition': {
+                               'StringEquals': {'aws:SourceAccount': self.account},
+                               # ECS does not support scoping this condition to a specific cluster.
+                               'ArnLike': {'aws:SourceArn': f'arn:aws:ecs:{REGION}:{self.account}:*'}}}]
+        })
+
+    def verify_work_task_role(self, *, check_attachments=True):
+        item = self.s.get('work_task_role')
+        if not item:
+            raise RuntimeError('No inventory-owned ECS workload role')
+        name, roleid, arn = [item[k] for k in ('name', 'id', 'arn')]
+        if check_attachments and self.checked_work_role == (roleid, arn):
+            return arn
+        path, trust = self.work_task_role_parameters()
+        prefix = env('AWS_PREFIX')
+        role = cli('iam', 'get-role', '--role-name', name)['Role']
+        self.own(role['Tags'], arn)
+        if (not re.fullmatch(re.escape(prefix) + 'e[a-f0-9]{' + str(min(16, 63 - len(prefix))) + '}', name)
+            or role['RoleId'] != roleid or role['Arn'] != arn or role['Path'] != path
+            or role['AssumeRolePolicyDocument'] != trust
+            or role.get('PermissionsBoundary', {}).get('PermissionsBoundaryArn') != env('ROLE_BOUNDARY_ARN')):
+            raise RuntimeError('ECS workload role no longer matches its original identity, trust, or boundary')
+        if check_attachments:
+            policy = cli('iam', 'list-attached-role-policies', '--role-name', name)
+            inline = cli('iam', 'list-role-policies', '--role-name', name)
+            if [p['PolicyArn'] for p in policy['AttachedPolicies']] != [env('ROLE_POLICY_ARN')] or inline['PolicyNames']:
+                raise RuntimeError('Unexpected ECS workload role policy attachments')
+            self.checked_work_role = (roleid, arn)
+        return arn
+
+    def provision_work_task_role(self):
+        # Scoped fallback only: leave both installation roles unchanged.
+        if 'work_task_role' not in self.s:
+            if 'work_task_role_creation_intent' in self.s:
+                raise RuntimeError('Reconcile the recorded IAM CreateRole intent and exact name before retry')
+            path, trust = self.work_task_role_parameters()
+            prefix = env('AWS_PREFIX')
+            suffix_len = min(16, 63 - len(prefix))
+            name = prefix + 'e' + secrets.token_hex(8)[:suffix_len]
+            self.save(work_task_role_creation_intent={'name': name, 'at': self.now})
+            role = cli('iam', 'create-role', data={
+                'RoleName': name, 'Path': path, 'AssumeRolePolicyDocument': json.dumps(trust),
+                'PermissionsBoundary': env('ROLE_BOUNDARY_ARN'), 'Tags': self.array()})['Role']
+            self.save(work_task_role={'name': name, 'id': role['RoleId'], 'arn': role['Arn']})
+        self.verify_work_task_role(check_attachments=False)
+        name = self.s['work_task_role']['name']
+        attached = cli('iam', 'list-attached-role-policies', '--role-name', name)['AttachedPolicies']
+        if not attached:
+            cli('iam', 'attach-role-policy', '--role-name', name, '--policy-arn', env('ROLE_POLICY_ARN'))
+        print('Verified scoped ECS work role: ' + self.verify_work_task_role(), flush=True)
+
+    def revision(self, arn, *, expected_task_role=None):
         x = cli('ecs', 'describe-task-definition', '--task-definition', arn, '--include', 'TAGS',
             '--query', '{tags:tags,arn:taskDefinition.taskDefinitionArn,family:taskDefinition.family,' +
             'status:taskDefinition.status,images:taskDefinition.containerDefinitions[].image,' +
@@ -520,15 +577,25 @@ class Project:
         t = tagmap(x['tags'])
         release = t.get('iron-meridian:commit')
         mode = t.get('iron-meridian:mode')
+        role = x['taskRole']
+        work = self.s.get('work_task_role', {}).get('arn')
+        if mode == 'production':
+            role_ok = bool(role) and role in (env('ECS_TASK_ROLE_ARN'), work)
+        else:
+            role_ok = role is None
+        if expected_task_role is not None:
+            role_ok = role_ok and role == expected_task_role
         if (x['arn'] != arn or x['family'] != self.name or x['status'] != 'ACTIVE'
             or len(x['images']) != 1 or not re.fullmatch(re.escape(self.repo) + r'@sha256:[a-f0-9]{64}', x['images'][0])
             or not re.fullmatch(r'[a-f0-9]{40}', release or '') or mode not in ('probe', 'production')
             or x['execution'] != env('ECS_EXECUTION_ROLE_ARN')
-            or x['taskRole'] != (env('ECS_TASK_ROLE_ARN') if mode == 'production' else None)):
+            or not role_ok):
             raise RuntimeError('Unexpected task revision, roles or image')
+        if role and role == work:
+            self.verify_work_task_role()
         return {'arn': arn, 'image': x['images'][0], 'sha': release, 'mode': mode}
 
-    def register(self, sha, mode, config):
+    def register(self, sha, mode, config, task_role=None):
         tag = sha if mode == 'production' else 'probe-' + sha
         results = cli('ecr', 'describe-images', '--repository-name', self.name, '--image-ids', 'imageTag=' + tag)['imageDetails']
         digest = results[0]['imageDigest']
@@ -546,7 +613,7 @@ class Project:
         task = cli('ecs', 'register-task-definition', data={
             'family': self.name, 'networkMode': 'awsvpc', 'requiresCompatibilities': ['FARGATE'],
             'executionRoleArn': env('ECS_EXECUTION_ROLE_ARN'),
-            **({'taskRoleArn': env('ECS_TASK_ROLE_ARN')} if mode == 'production' else {}),
+            **({'taskRoleArn': task_role or env('ECS_TASK_ROLE_ARN')} if mode == 'production' else {}),
             'cpu': '256', 'memory': '512', 'runtimePlatform': {'operatingSystemFamily': 'LINUX', 'cpuArchitecture': 'X86_64'},
             'containerDefinitions': [{'name': 'arena', 'image': image, 'essential': True,
                 'user': '1000:1000', 'workingDirectory': '/app', 'readonlyRootFilesystem': True,
@@ -558,7 +625,8 @@ class Project:
                     'max-buffer-size': '4m'}}}],
             'tags': self.array(sha, lower=True, **{'iron-meridian:mode': mode})
         }, *('--query', 'taskDefinition.taskDefinitionArn'))
-        result = self.revision(task)
+        expected_role = (task_role or env('ECS_TASK_ROLE_ARN')) if mode == 'production' else None
+        result = self.revision(task, expected_task_role=expected_role)
         if result['sha'] != sha or result['image'] != image or result['mode'] != mode:
             raise RuntimeError('New task definition does not match the selected image')
         return result
@@ -610,29 +678,50 @@ class Project:
             time.sleep(min(8 + successive, 15))
         raise RuntimeError('Time budget expired before exact revision and target reached a stable state')
 
-    def deploy(self, sha, mode, config_path, new_revision=False):
+    def deploy(self, sha, mode, config_path, new_revision=False, use_work_role=False, preflight_only=False):
         if not re.fullmatch(r'[a-f0-9]{40}', sha):
             raise RuntimeError('Provide an exact reviewed or infrastructure Git object SHA')
         self.check_dependencies()
         s = self.service(absent=True)
         c = self.s.get('candidate', {})
+        role = None
+        if mode == 'production' and (use_work_role or self.s.get('use_work_task_role')):
+            role = self.verify_work_task_role()
         config = json.loads(config_path.read_text()) if mode == 'production' else {}
         fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
         binding = {k: config[k] for k in ('IRON_COGNITO_POOL_ID', 'IRON_DDB_TABLE') if k in config}
         if mode == 'production' and self.s.get('identity_binding') not in (None, binding):
             raise RuntimeError('Cognito pool or progress table changed; an account/data migration is required')
-        if not new_revision and s and c.get('sha') == sha and c.get('mode') == mode and s['taskDefinition'] == c.get('arn'):
+        if preflight_only and (not role or not s or self.s.get('use_work_task_role')):
+            raise RuntimeError('Isolated preflight requires an existing service and a new project work role')
+        switching_role = bool(role and not self.s.get('use_work_task_role'))
+        same_deployment = s and c.get('sha') == sha and c.get('mode') == mode and s['taskDefinition'] == c.get('arn')
+        if same_deployment and not (new_revision or switching_role):
             if mode == 'production':
                 # A fixed revision includes the runtime settings as registered. Do not reuse when those changed.
                 if self.s.get('candidate_settings_sha256') != fingerprint:
                     raise RuntimeError('Fixed revision settings changed; explicitly register a newer revision')
-            revision = self.revision(c['arn'])
+            revision = self.revision(c['arn'], expected_task_role=role)
         else:
-            revision = self.register(sha, mode, config)
+            pending = self.s.get('pending_work_role_revision', {})
+            if switching_role and not new_revision and pending.get('settings') == fingerprint and pending.get('revision', {}).get('sha') == sha:
+                self.validate_config(config)
+                revision = self.revision(pending['revision']['arn'], expected_task_role=role)
+                if revision != pending['revision']:
+                    raise RuntimeError('Prepared work-role task revision does not match inventory')
+            else:
+                revision = self.register(sha, mode, config, role)
+                if switching_role:
+                    self.save(pending_work_role_revision={'revision': revision, 'settings': fingerprint})
+            if switching_role and s and self.s.get('runtime_dependencies_verified', {}).get('revision') != revision['arn']:
+                self.verify_runtime_for(s, revision)
+            if preflight_only:
+                print('Work-role dependency preflight passed; serving ECS revision unchanged', flush=True)
+                return
             self.set_task(revision, s)
             self.save(candidate_settings_sha256=fingerprint)
             if mode == 'production':
-                self.save(identity_binding=binding)
+                self.save(identity_binding=binding, use_work_task_role=bool(role))
         self.await_release(revision)
 
     def verify_runtime(self):
@@ -641,6 +730,9 @@ class Project:
         revision = self.revision(svc['taskDefinition'])
         if revision['mode'] != 'production' or revision != self.s.get('candidate'):
             raise RuntimeError('Runtime check requires the selected production revision')
+        self.verify_runtime_for(svc, revision)
+
+    def verify_runtime_for(self, svc, revision):
         # Isolated one-shot process using the candidate image and role, no listener/arena/public endpoint.
         source = '''
           import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
@@ -648,18 +740,22 @@ class Project:
           const c = new SecretsManagerClient({region: 'us-east-1', maxAttempts: 2});
           const d = new DynamoDBClient({region: 'us-east-1', maxAttempts: 2});
           try {
-            const [x] = await Promise.all([
+            const operations = ['secretsmanager:GetSecretValue', 'dynamodb:GetItem'];
+            const results = await Promise.allSettled([
               c.send(new GetSecretValueCommand({ SecretId: process.env.IRON_COGNITO_SECRET_ID }),
-                     { abortSignal: AbortSignal.timeout(10_000) }),
+                     { abortSignal: AbortSignal.timeout(10_000) }).then(x => {
+                if (!x.SecretString && !x.SecretBinary?.length) throw new Error('Empty secret');
+              }),
               d.send(new GetItemCommand({TableName: process.env.IRON_DDB_TABLE, Key: {pk: {S: 'ops#readiness'}},
                        ProjectionExpression: 'pk', ConsistentRead: true}), { abortSignal: AbortSignal.timeout(10_000) }),
             ]);
-            if (!x.SecretString && !x.SecretBinary?.length) throw new Error('Empty secret');
-            console.log(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:true, roleTableRead:true}));
-          } catch (e) {
-            console.error(JSON.stringify({event:'deployment.dependency-check', passed:false,
-              code: /^(AccessDeniedException|ResourceNotFoundException|AbortError)$/.test(e.name) ? e.name : 'internal'}));
-            process.exitCode = 1;
+            for (const [i, result] of results.entries()) {
+              const err = result.reason?.name;
+              const code = result.status === 'fulfilled' ? 'ok'
+                : /^(AccessDeniedException|ResourceNotFoundException|AbortError)$/.test(err) ? err : 'internal';
+              console.log(JSON.stringify({event:'deployment.dependency-check', operation:operations[i], code}));
+              if (code !== 'ok') process.exitCode = 1;
+            }
           } finally { c.destroy(); d.destroy(); }
         '''
         task = cli('ecs', 'run-task', data={
@@ -674,6 +770,7 @@ class Project:
             raise RuntimeError(f"Runtime dependency check did not place exactly one task: {task['failed']}")
         arn = task['tasks'][0]
         print('Placed isolated runtime dependency check ' + arn, flush=True)
+        self.save(runtime_dependency_attempt={'task': arn, 'revision': revision['arn'], 'at': self.now})
         end = time.monotonic() + 180
         while time.monotonic() < end:
             x = cli('ecs', 'describe-tasks', '--cluster', self.s['cluster'], '--tasks', arn, '--include', 'TAGS',
@@ -1136,7 +1233,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inventory', type=Path, required=True)
     sub = p.add_subparsers(dest='operation', required=True)
-    for op in ('provision', 'repository', 'rollback', 'restart', 'monitor', 'verify-runtime'):
+    for op in ('provision', 'repository', 'rollback', 'restart', 'monitor', 'verify-runtime', 'provision-work-role'):
         sub.add_parser(op)
     for op in ('publish-dns', 'accept-release'):
         sub.add_parser(op).add_argument('--browser-evidence', type=Path, required=True)
@@ -1149,6 +1246,8 @@ def main():
     d.add_argument('--mode', choices=['probe', 'production'], required=True)
     d.add_argument('--config', type=Path)
     d.add_argument('--new-revision', action='store_true', help='register changed settings with the same SHA')
+    d.add_argument('--use-work-role', action='store_true', help='switch to the verified project ECS work role')
+    d.add_argument('--preflight-only', action='store_true', help='prove new work-role access without switching the service')
     args = p.parse_args()
     project = Project(args.inventory)
     if args.operation == 'repository':
@@ -1161,7 +1260,11 @@ def main():
     elif args.operation == 'deploy':
         if (args.mode == 'production') != bool(args.config):
             p.error('Only production deploys require --config')
-        project.deploy(args.sha, args.mode, args.config, args.new_revision)
+        if args.use_work_role and args.mode != 'production':
+            p.error('Only production deploys use a work role')
+        if args.preflight_only and not args.use_work_role:
+            p.error('Preflight requires --use-work-role')
+        project.deploy(args.sha, args.mode, args.config, args.new_revision, args.use_work_role, args.preflight_only)
     elif args.operation == 'publish-dns':
         project.publish_dns(args.browser_evidence)
     elif args.operation == 'accept-release':
@@ -1176,6 +1279,8 @@ def main():
         project.monitor()
     elif args.operation == 'verify-runtime':
         project.verify_runtime()
+    elif args.operation == 'provision-work-role':
+        project.provision_work_task_role()
     elif args.operation == 'report':
         project.report(args.output)
 

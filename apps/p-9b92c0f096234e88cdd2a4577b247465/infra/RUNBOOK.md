@@ -4,7 +4,7 @@
 
 ## Topology and security
 
-A dedicated IPv4 VPC contains two public subnets in different AZs, an internet gateway, an explicit public route table, and two security groups. The ALB listens only on HTTPS 443, using the installation wildcard ACM certificate and an exact `game.apps.co.carloperottino.com` host rule; other hosts get 404. The ALB forwards HTTP/1.1 and WebSocket upgrades to the single Fargate task on 8080. Task ingress accepts only the ALB security group; public task IPv4 is for outbound AWS HTTPS and pulls, never client access. TLS validates in both browser and release smoke. AWS-provided ECS execution and project task roles are dependencies, not managed by these scripts. The app runs as UID/GID 1000 on a read-only root filesystem. Arena state is transient; existing accounts and durable progress remain in the same project Cognito/DynamoDB resources on every revision. Secret **values** are retrieved by application code from the project secret, not passed to ECS or builds.
+A dedicated IPv4 VPC contains two public subnets in different AZs, an internet gateway, an explicit public route table, and two security groups. The ALB listens only on HTTPS 443, using the installation wildcard ACM certificate and an exact `game.apps.co.carloperottino.com` host rule; other hosts get 404. The ALB forwards HTTP/1.1 and WebSocket upgrades to the single Fargate task on 8080. Task ingress accepts only the ALB security group; public task IPv4 is for outbound AWS HTTPS and pulls, never client access. TLS validates in both browser and release smoke. The AWS-provided execution role is unchanged; the application uses the installation task role or the verified per-project work role in inventory. The app runs as UID/GID 1000 on a read-only root filesystem. Arena state is transient; existing accounts and durable progress remain in the same project Cognito/DynamoDB resources on every revision. Secret **values** are retrieved by application code from the project secret, not passed to ECS or builds.
 
 Desired count 1 and recreate deployment limits 0/100 avoid a rolling split into independent arenas. An update or task replacement drops connections and causes a brief period without an arena: retry/reconnect, rejoin, load durable account progress. Do not claim an uninterrupted deployment or preservation of the transient round. ALB idle timeout is 75 seconds, deregistration delay is 10 seconds. Keep WebSocket application heartbeat safely below the idle timeout. The deployment circuit breaker can restore the last successfully completed ECS deployment; check the exact active revision and targets, not just the API return value. Do not scale above one without redesigning arena ownership and fencing.
 
@@ -39,6 +39,32 @@ run accept-release --browser-evidence "$LIVE"
 ```
 
 `$C` is an exact JSON object containing only the verified resource IDs `IRON_DDB_TABLE`, `IRON_COGNITO_POOL_ID`, `IRON_COGNITO_CLIENT_ID`, `IRON_COGNITO_SECRET_ID` (ARN), optionally `IRON_ADMIN_EMAIL_SHA256` only after verified private owner identity handoff (no email, selector, or secret in source, logs, or checkpoint). Origin, trust flags, release SHA and EMF namespace are set by infrastructure. Never put passwords, session cookies, codes, private keys, actual secret values or registry credentials in this file. Keep the same pool/table across releases and rollbacks; check compatibility before a data schema migration. A verified separately provisioned identity configuration may differ; review the contract, do not loosen the ownership checks.
+
+### When the installation task role cannot read the identity secret
+
+`verify-runtime` runs a one-shot task with the candidate image, task role and network. It
+logs only the checked AWS action and a limited result code; never print AWS response data
+or the task definition. In the initial pre-DNS rehearsal the installation task role passed
+`dynamodb:GetItem` but was denied `secretsmanager:GetSecretValue` on the owned secret.
+Do not modify or assume the installation role, or inject the secret into ECS.
+
+```bash
+run provision-work-role
+run deploy --mode production --sha "$RELEASE_SHA" --config "$C" --use-work-role --preflight-only
+# Verify the scoped dependency proof. This check does not replace the serving task.
+run deploy --mode production --sha "$RELEASE_SHA" --config "$C" --use-work-role
+run smoke
+```
+
+The fallback role has the project path/prefix, ownership and application tags, installation
+permissions boundary and only the prescribed managed application policy attached. It trusts
+ECS tasks restricted to this account and region. The owned secret carries the matching
+application tag. Releases verify the original role ID, trust, policy and boundary before
+using it. A role-only change registers a new ECS revision with the same image and identity
+bindings; subsequent deployments retain the verified role. When the
+preflight fails or returns an uncertain receipt, keep DNS off and reconcile the exact
+recorded task or role name before retrying. Browser and independent account checks must be
+repeated on the new serving revision.
 
 The immutable ECR tag is the full source SHA. The build only exports `server.mjs`, `package.json`, `package-lock.json`, `server/`, `game/`, `public/`, and `identity/` from that Git object. It runs `npm ci --omit=dev --ignore-scripts` in a credential-free environment with the Node/npm binaries from the digest-pinned Node 24 Debian base. No host `node_modules` or untracked files are included. Sorted tar entries, fixed timestamps/owners and a gzip header without timestamp produce a repeatable layer for the same lockfile and base. The task definition uses the image digest, not the tag. For OS dependency patches publish an intentional reviewed revision; never overwrite an immutable tag and do not silently delete a rollback image. Registry login is scoped to a temporary configuration cleaned by the publisher. Record the reviewed SHA, image digest, task definition ARN, running task ARN, CNAME change ID, and check results.
 
