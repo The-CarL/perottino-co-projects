@@ -3,11 +3,15 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import ipaddress
+import base64
+import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -247,7 +251,7 @@ class Project:
                 if 'RepositoryNotFoundException' not in str(e):
                     raise
                 result = cli('ecr', 'create-repository', data={'repositoryName': self.name,
-                    'tags': self.array(lower=True), 'imageTagMutability': 'IMMUTABLE',
+                    'tags': self.array(), 'imageTagMutability': 'IMMUTABLE',
                     'imageScanningConfiguration': {'scanOnPush': True},
                     'encryptionConfiguration': {'encryptionType': 'AES256'}})['repository']
                 self.save(ecr=result['repositoryArn'])
@@ -280,6 +284,14 @@ class Project:
             fs = [pool.submit(fn) for fn in (registry, cluster, logs, self.network)]
             for f in fs:
                 f.result()
+
+    def repository(self):
+        r = cli('ecr', 'describe-repositories', '--repository-names', self.name)['repositories'][0]
+        if (r['repositoryUri'] != self.repo or r['repositoryArn'] != self.s.get('ecr')
+            or r['imageTagMutability'] != 'IMMUTABLE'):
+            raise RuntimeError('Repository does not match immutable project inventory')
+        self.own(cli('ecr', 'list-tags-for-resource', '--resource-arn', self.s['ecr'])['tags'], 'ECR')
+        return self.repo
 
     def elb_owned(self, arn):
         self.own(cli('elbv2', 'describe-tags', '--resource-arns', arn)['TagDescriptions'][0]['Tags'], arn)
@@ -364,16 +376,428 @@ class Project:
             raise RuntimeError('HTTPS host route mismatch')
         self.elb_owned(self.s['host_rule'])
 
+    def service(self, *, absent=False):
+        x = cli('ecs', 'describe-services', '--cluster', self.s['cluster'], '--services', self.name, '--include', 'TAGS')
+        service = x['services'][0] if x['services'] else None
+        if absent and (not service or service['status'] == 'INACTIVE') and 'service' not in self.s:
+            return None
+        if not service or service['serviceArn'] != self.s.get('service') or service['status'] != 'ACTIVE':
+            raise RuntimeError('Service does not match project inventory')
+        self.own(service.get('tags', []), self.name)
+        net = service['networkConfiguration']['awsvpcConfiguration']
+        dc = service['deploymentConfiguration']
+        if (service['clusterArn'] != self.s['cluster'] or service['launchType'] != 'FARGATE'
+            or net.get('assignPublicIp') != 'ENABLED' or set(net['subnets']) != {self.s['subnet_1'], self.s['subnet_2']}
+            or net['securityGroups'] != [self.s['task_sg']] or len(service['loadBalancers']) != 1
+            or service['loadBalancers'][0] != self.service_lb() or dc['minimumHealthyPercent'] != 0
+            or dc['maximumPercent'] != 100 or service['desiredCount'] not in (0, 1)):
+            raise RuntimeError('Service configuration no longer matches single-task project design')
+        return service
+
+    def service_lb(self):
+        return {'targetGroupArn': self.s['target'], 'containerName': 'arena', 'containerPort': PORT}
+
+    def check_dependencies(self):
+        def cluster():
+            c = cli('ecs', 'describe-clusters', '--clusters', self.s['cluster'], '--include', 'TAGS')['clusters'][0]
+            if c['clusterArn'] != self.s['cluster'] or c['status'] != 'ACTIVE':
+                raise RuntimeError('Expected active inventory cluster')
+            self.own(c['tags'], 'ECS cluster')
+        def net():
+            subnets = cli('ec2', 'describe-subnets', '--subnet-ids', self.s['subnet_1'], self.s['subnet_2'])['Subnets']
+            groups = cli('ec2', 'describe-security-groups', '--group-ids', self.s['task_sg'], self.s['alb_sg'])['SecurityGroups']
+            if len(subnets) != 2 or len(groups) != 2 or any(x['VpcId'] != self.s['vpc'] for x in subnets + groups):
+                raise RuntimeError('Network attachments differ from inventory')
+            for x in subnets + groups:
+                self.own(x['Tags'], x.get('SubnetId', x.get('GroupId')))
+            v = cli('ec2', 'describe-vpcs', '--vpc-ids', self.s['vpc'])['Vpcs'][0]
+            self.own(v['Tags'], self.s['vpc'])
+            task = next(g for g in groups if g['GroupId'] == self.s['task_sg'])
+            if len(task['IpPermissions']) != 1:
+                raise RuntimeError('Task security group must have exactly one ingress rule')
+            r = task['IpPermissions'][0]
+            if (r['IpProtocol'] != 'tcp' or r['FromPort'] != PORT or r['ToPort'] != PORT
+                or r.get('IpRanges') or r.get('PrefixListIds') or r.get('Ipv6Ranges')
+                or [x['GroupId'] for x in r.get('UserIdGroupPairs', [])] != [self.s['alb_sg']]):
+                raise RuntimeError('Task ingress must be restricted to the owned ALB')
+        def elb():
+            for arn in (self.s['alb'], self.s['listener'], self.s['host_rule'], self.s['target']):
+                self.elb_owned(arn)
+            t = cli('elbv2', 'describe-target-groups', '--target-group-arns', self.s['target'])['TargetGroups'][0]
+            a = cli('elbv2', 'describe-load-balancers', '--load-balancer-arns', self.s['alb'])['LoadBalancers'][0]
+            routes = cli('elbv2', 'describe-rules', '--listener-arn', self.s['listener'])['Rules']
+            route = [x for x in routes if not x['IsDefault']]
+            if (t['LoadBalancerArns'] != [self.s['alb']] or t['VpcId'] != self.s['vpc'] or
+                t['HealthCheckPath'] != '/healthz' or t['Port'] != PORT or t['TargetType'] != 'ip' or
+                a['DNSName'] != self.s['alb_dns'] or a['VpcId'] != self.s['vpc'] or
+                set(a['SecurityGroups']) != {self.s['alb_sg']} or
+                {x['SubnetId'] for x in a['AvailabilityZones']} != {self.s['subnet_1'], self.s['subnet_2']} or
+                len(route) != 1 or route[0]['RuleArn'] != self.s['host_rule'] or
+                route[0]['Conditions'][0]['Values'] != [HOST] or route[0]['Actions'][0]['TargetGroupArn'] != self.s['target']):
+                raise RuntimeError('ALB, target and HTTPS host route no longer match inventory')
+        def logs():
+            self.own(cli('logs', 'list-tags-log-group', '--log-group-name', self.log)['tags'], self.log)
+        with ThreadPoolExecutor() as pool:
+            fs = [pool.submit(fn) for fn in (self.repository, cluster, net, elb, logs)]
+            for f in fs:
+                f.result()
+
+    def validate_config(self, config):
+        expected = {
+            'IRON_COGNITO_POOL_ID': REGION + r'_[A-Za-z0-9]+',
+            'IRON_COGNITO_CLIENT_ID': r'[a-z0-9]{8,128}',
+            'IRON_COGNITO_SECRET_ID': rf'arn:aws:secretsmanager:{REGION}:{self.account}:secret:'
+                                      + re.escape(env('SECRET_PREFIX')) + r'[A-Za-z0-9/_+=.@-]+',
+            'IRON_DDB_TABLE': re.escape(env('AWS_PREFIX')) + r'[A-Za-z0-9_.-]+',
+        }
+        if 'IRON_ADMIN_SUB' in config:
+            expected['IRON_ADMIN_SUB'] = r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
+        if set(config) != set(expected) or any(not isinstance(config[k], str) or not re.fullmatch(p, config[k])
+                                               for k, p in expected.items()):
+            raise RuntimeError('Configuration must contain only expected non-secret resource identifiers')
+        def own_dependency(tags):
+            tags = tagmap(tags)
+            if any(tags.get(k) != v for k, v in self.base.items()) or tags.get('perottino:application') != 'iron-meridian':
+                raise RuntimeError('Identity/data dependency lacks expected ownership')
+        def cognito():
+            pool, ident = config['IRON_COGNITO_POOL_ID'], config['IRON_COGNITO_CLIENT_ID']
+            x = cli('cognito-idp', 'describe-user-pool', '--user-pool-id', pool)['UserPool']
+            own_dependency(x['UserPoolTags'])
+            client = cli('cognito-idp', 'describe-user-pool-client', '--user-pool-id', pool, '--client-id', ident,
+                         '--query', 'UserPoolClient.{ClientId:ClientId,UserPoolId:UserPoolId}')
+            if client != {'ClientId': ident, 'UserPoolId': pool}:
+                raise RuntimeError('Unexpected identity client')
+        def data():
+            table = cli('dynamodb', 'describe-table', '--table-name', config['IRON_DDB_TABLE'])['Table']
+            if table['TableStatus'] != 'ACTIVE' or f':{self.account}:' not in table['TableArn']:
+                raise RuntimeError('Progress table not active/owned')
+            own_dependency(cli('dynamodb', 'list-tags-of-resource', '--resource-arn', table['TableArn'])['Tags'])
+        def secret():
+            x = cli('secretsmanager', 'describe-secret', '--secret-id', config['IRON_COGNITO_SECRET_ID'])
+            own_dependency(x['Tags'])
+            if x['ARN'] != config['IRON_COGNITO_SECRET_ID'] or x.get('DeletedDate'):
+                raise RuntimeError('Identity secret resource does not match configuration')
+        with ThreadPoolExecutor() as pool:
+            fs = [pool.submit(fn) for fn in (cognito, data, secret)]
+            for f in fs:
+                f.result()
+
+    def revision(self, arn):
+        x = cli('ecs', 'describe-task-definition', '--task-definition', arn, '--include', 'TAGS',
+            '--query', '{tags:tags,arn:taskDefinition.taskDefinitionArn,family:taskDefinition.family,' +
+            'status:taskDefinition.status,images:taskDefinition.containerDefinitions[].image,' +
+            'execution:taskDefinition.executionRoleArn,taskRole:taskDefinition.taskRoleArn}')
+        self.own(x['tags'], arn)
+        t = tagmap(x['tags'])
+        release = t.get('iron-meridian:commit')
+        mode = t.get('iron-meridian:mode')
+        if (x['arn'] != arn or x['family'] != self.name or x['status'] != 'ACTIVE'
+            or len(x['images']) != 1 or not re.fullmatch(re.escape(self.repo) + r'@sha256:[a-f0-9]{64}', x['images'][0])
+            or not re.fullmatch(r'[a-f0-9]{40}', release or '') or mode not in ('probe', 'production')
+            or x['execution'] != env('ECS_EXECUTION_ROLE_ARN')
+            or x['taskRole'] != (env('ECS_TASK_ROLE_ARN') if mode == 'production' else None)):
+            raise RuntimeError('Unexpected task revision, roles or image')
+        return {'arn': arn, 'image': x['images'][0], 'sha': release, 'mode': mode}
+
+    def register(self, sha, mode, config):
+        tag = sha if mode == 'production' else 'probe-' + sha
+        results = cli('ecr', 'describe-images', '--repository-name', self.name, '--image-ids', 'imageTag=' + tag)['imageDetails']
+        digest = results[0]['imageDigest']
+        if not re.fullmatch(r'sha256:[a-f0-9]{64}', digest):
+            raise RuntimeError('Image does not have a valid digest')
+        image = self.repo + '@' + digest
+        if mode == 'production':
+            self.validate_config(config)
+        task_env = {
+            'PORT': str(PORT), 'NODE_ENV': 'production', 'RELEASE_SHA': tag, 'PUBLIC_ORIGIN': ORIGIN,
+            'TRUST_ALB': '1', 'APP_METRICS_NAMESPACE': self.name,
+        }
+        if mode == 'production':
+            task_env |= {'IRON_ORIGIN': ORIGIN, 'IRON_TRUST_ALB': '1'} | config
+        task = cli('ecs', 'register-task-definition', data={
+            'family': self.name, 'networkMode': 'awsvpc', 'requiresCompatibilities': ['FARGATE'],
+            'executionRoleArn': env('ECS_EXECUTION_ROLE_ARN'),
+            **({'taskRoleArn': env('ECS_TASK_ROLE_ARN')} if mode == 'production' else {}),
+            'cpu': '256', 'memory': '512', 'runtimePlatform': {'operatingSystemFamily': 'LINUX', 'cpuArchitecture': 'X86_64'},
+            'containerDefinitions': [{'name': 'arena', 'image': image, 'essential': True,
+                'user': '1000:1000', 'workingDirectory': '/app', 'readonlyRootFilesystem': True,
+                'linuxParameters': {'initProcessEnabled': True}, 'stopTimeout': 15,
+                'command': ['node', '/app/server.mjs'], 'portMappings': [{'containerPort': PORT, 'protocol': 'tcp'}],
+                'environment': [{'name': k, 'value': v} for k, v in sorted(task_env.items())],
+                'logConfiguration': {'logDriver': 'awslogs', 'options': {'awslogs-group': self.log,
+                    'awslogs-region': REGION, 'awslogs-stream-prefix': 'arena', 'mode': 'non-blocking',
+                    'max-buffer-size': '4m'}}}],
+            'tags': self.array(sha, lower=True, **{'iron-meridian:mode': mode})
+        }, *('--query', 'taskDefinition.taskDefinitionArn'))
+        result = self.revision(task)
+        if result['sha'] != sha or result['image'] != image or result['mode'] != mode:
+            raise RuntimeError('New task definition does not match the selected image')
+        return result
+
+    def set_task(self, revision, service):
+        revision = self.revision(revision['arn'])
+        if self.s.get('dns') and revision['mode'] != 'production':
+            raise RuntimeError('Refusing to route public DNS to a probe')
+        if service is None:
+            x = cli('ecs', 'create-service', data={
+                'cluster': self.s['cluster'], 'serviceName': self.name, 'taskDefinition': revision['arn'],
+                'launchType': 'FARGATE', 'platformVersion': '1.4.0', 'desiredCount': 1, 'propagateTags': 'SERVICE',
+                'deploymentConfiguration': {'minimumHealthyPercent': 0, 'maximumPercent': 100,
+                                            'deploymentCircuitBreaker': {'enable': True, 'rollback': True}},
+                'healthCheckGracePeriodSeconds': 30,
+                'networkConfiguration': {'awsvpcConfiguration': {'subnets': [self.s['subnet_1'], self.s['subnet_2']],
+                    'securityGroups': [self.s['task_sg']], 'assignPublicIp': 'ENABLED'}},
+                'loadBalancers': [self.service_lb()], 'tags': self.array(lower=True)
+            }, *('--query', 'service.serviceArn'))
+            self.save(service=x)
+        elif service['taskDefinition'] != revision['arn'] or service['desiredCount'] != 1:
+            cli('ecs', 'update-service', '--cluster', self.s['cluster'], '--service', self.s['service'],
+                '--task-definition', revision['arn'], '--desired-count', '1', '--query', 'service.serviceArn')
+        self.save(candidate=revision)
+
+    def target_health(self):
+        return cli('elbv2', 'describe-target-health', '--target-group-arn', self.s['target'])['TargetHealthDescriptions']
+
+    def await_release(self, revision):
+        clock = time.monotonic()
+        successive = 0
+        while time.monotonic() - clock < 420:
+            service = self.service()
+            primary = next(x for x in service['deployments'] if x['status'] == 'PRIMARY')
+            targets = self.target_health()
+            states = [x['TargetHealth']['State'] for x in targets]
+            print(f"ECS primary={primary['taskDefinition'].rsplit(':', 1)[-1]} "
+                  f"rollout={primary.get('rolloutState')} desired={service['desiredCount']} running={service['runningCount']} "
+                  f"pending={service['pendingCount']} targets={states}", flush=True)
+            if states.count('healthy') > 1 or service['runningCount'] > 1:
+                raise RuntimeError('Single authoritative arena invariant violated')
+            if primary['taskDefinition'] != revision['arn'] or primary.get('rolloutState') == 'FAILED':
+                raise RuntimeError('Deployment failed or ECS activated a different revision')
+            if (primary.get('rolloutState') == 'COMPLETED' and len(service['deployments']) == 1 and
+                service['runningCount'] == 1 and service['pendingCount'] == 0 and states == ['healthy']):
+                return
+            successive += 1
+            time.sleep(min(8 + successive, 15))
+        raise RuntimeError('Time budget expired before exact revision and target reached a stable state')
+
+    def deploy(self, sha, mode, config_path):
+        if not re.fullmatch(r'[a-f0-9]{40}', sha):
+            raise RuntimeError('Provide an exact reviewed or infrastructure Git object SHA')
+        self.check_dependencies()
+        s = self.service(absent=True)
+        c = self.s.get('candidate', {})
+        if s and c.get('sha') == sha and c.get('mode') == mode and s['taskDefinition'] == c.get('arn'):
+            if mode == 'production':
+                # A fixed revision includes the runtime settings as registered. Do not reuse when those changed.
+                config = json.loads(config_path.read_text())
+                prior = self.s.get('candidate_config')
+                if prior != config:
+                    raise RuntimeError('Fixed revision settings changed; explicitly register newer artifact/revision')
+            revision = self.revision(c['arn'])
+        else:
+            config = json.loads(config_path.read_text()) if mode == 'production' else {}
+            revision = self.register(sha, mode, config)
+            self.set_task(revision, s)
+            self.save(candidate_config=config)
+        self.await_release(revision)
+
+    def dns_record(self):
+        name = HOST + '.'
+        protected = json.loads(env('DNS_PROTECTED_RECORDS'))
+        if HOST in {n.lower().rstrip('.') for n in protected}:
+            raise RuntimeError('Name is protected; no Route 53 change')
+        zone = env('ZONE_ID')
+        z = cli('route53', 'get-hosted-zone', '--id', zone)['HostedZone']
+        if z['Name'] != env('DOMAIN') + '.' or z['Config']['PrivateZone']:
+            raise RuntimeError('DNS zone does not match delegated public zone')
+        records = cli('route53', 'list-resource-record-sets', '--hosted-zone-id', zone)['ResourceRecordSets']
+        same = [r for r in records if r['Name'].lower() == name]
+        desired = {'Name': name, 'Type': 'CNAME', 'TTL': 60,
+                   'ResourceRecords': [{'Value': self.s['alb_dns'] + '.'}]}
+        return same, desired
+
+    def publish_dns(self):
+        if self.s.get('verified', {}).get('mode') != 'production':
+            raise RuntimeError('No verified production revision; no DNS change')
+        self.check_dependencies()
+        s = self.service()
+        if s['taskDefinition'] != self.s['verified']['arn'] or self.s['candidate'] != self.s['verified']:
+            raise RuntimeError('Production revision changed since pre-DNS smoke')
+        self.await_release(self.s['verified'])
+        same, desired = self.dns_record()
+        zone = env('ZONE_ID')
+        if same:
+            if self.s.get('dns', {}).get('record') != desired or same != [desired]:
+                raise RuntimeError('An existing exact DNS name is not in inventory; refusing all writes')
+        else:
+            if self.s.get('dns'):
+                raise RuntimeError('Previously recorded game DNS disappeared; reconcile out-of-band change')
+            r = cli('route53', 'change-resource-record-sets', data={'HostedZoneId': zone,
+                'ChangeBatch': {'Comment': 'Iron Meridian verified production launch',
+                    'Changes': [{'Action': 'CREATE', 'ResourceRecordSet': desired}]}})['ChangeInfo']
+            self.save(dns={'zone': zone, 'record': desired, 'change_id': r['Id']})
+        cli('route53', 'wait', 'resource-record-sets-changed', '--id', self.s['dns']['change_id'])
+        print('Game CNAME is INSYNC; verify the public resolver and a fresh browser', flush=True)
+
+    def running(self, revision):
+        arns = cli('ecs', 'list-tasks', '--cluster', self.s['cluster'], '--service-name', self.name,
+                   '--desired-status', 'RUNNING')['taskArns']
+        if len(arns) != 1:
+            raise RuntimeError('Did not find exactly one desired-running task')
+        wanted = '{tasks:tasks[].{arn:taskArn,lastStatus:lastStatus,revision:taskDefinitionArn,' \
+                 'containers:containers[].{image:image,digest:imageDigest,net:networkInterfaces}}}'
+        t = cli('ecs', 'describe-tasks', '--cluster', self.s['cluster'], '--tasks', arns[0], '--query', wanted)['tasks'][0]
+        c = t['containers']
+        targets = self.target_health()
+        if (t['lastStatus'] != 'RUNNING' or t['revision'] != revision['arn'] or len(c) != 1 or
+            c[0]['image'] != revision['image'] or c[0]['digest'] != revision['image'].split('@')[1] or
+            len(targets) != 1 or targets[0]['TargetHealth']['State'] != 'healthy' or
+            targets[0]['Target']['Id'] not in {n.get('privateIpv4Address') for n in c[0]['net']}):
+            raise RuntimeError('Running task digest/revision does not match healthy target')
+        print(f"Verified running task {t['arn']} digest {c[0]['digest']} target {targets[0]['Target']['Id']}", flush=True)
+        return t['arn']
+
+    def smoke(self, revision, public):
+        if public and (not self.s.get('dns') or revision['mode'] != 'production'):
+            raise RuntimeError('Public smoke requires an owned DNS record and a production revision')
+        self.await_release(revision)
+        task = self.running(revision)
+        dial = HOST if public else self.s['alb_dns']
+        if public:
+            same, desired = self.dns_record()
+            if same != [desired] or self.s['dns']['record'] != desired:
+                raise RuntimeError('Game DNS disagrees with deployment inventory')
+        log = smoke_endpoint(dial, revision)
+        if revision['mode'] == 'production':
+            p = self.s.get('verified')
+            history = self.s.get('public_history', [])
+            if public and (not history or history[-1]['revision']['arn'] != revision['arn']):
+                history = (history + [{'revision': revision, 'at': self.now}])[-10:]
+            self.save(verified=revision, public_history=history)
+        self.save(last_smoke={'task': task, 'revision': revision, 'public_dns': public, 'at': self.now, 'checks': log})
+
+    def rollback(self):
+        self.check_dependencies()
+        service = self.service()
+        # History contains only revisions verified over public DNS, never the probe.
+        candidates = [r['revision'] for r in self.s.get('public_history', [])
+                      if r['revision']['arn'] != service['taskDefinition']]
+        if not candidates:
+            raise RuntimeError('No previous known-good public release. Do not roll back to probe.')
+        target = self.revision(candidates[-1]['arn'])
+        if target['mode'] != 'production':
+            raise RuntimeError('Only a verified production revision is eligible for public rollback')
+        self.set_task(target, service)
+        self.smoke(target, public=True)
+
+    def restart(self):
+        self.check_dependencies()
+        service = self.service()
+        revision = self.revision(service['taskDefinition'])
+        old_task = self.running(revision)
+        cli('ecs', 'update-service', '--cluster', self.s['cluster'], '--service', self.s['service'],
+            '--task-definition', revision['arn'], '--force-new-deployment', '--query', 'service.serviceArn')
+        self.smoke(revision, public=bool(self.s.get('dns')))
+        if self.s['last_smoke']['task'] == old_task:
+            raise RuntimeError('Old task was not replaced')
+        print('Confirmed task replacement; validate app reconnect and player persistence separately', flush=True)
+
+
+def smoke_endpoint(dial, revision):
+    ctx = ssl.create_default_context()
+
+    def conn():
+        return ctx.wrap_socket(socket.create_connection((dial, 443), timeout=10), server_hostname=HOST)
+
+    def http(path, host=HOST):
+        with conn() as raw:
+            raw.sendall(f'GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'.encode('ascii'))
+            r = http.client.HTTPResponse(raw)
+            r.begin()
+            return r.status, r.headers, r.read(192 * 1024)
+    status, _, body = http('/healthz')
+    if status != 200:
+        raise RuntimeError(f'/healthz expected 200, got {status}')
+    status, _, body = http('/version')
+    if status != 200:
+        raise RuntimeError(f'/version expected 200, got {status}')
+    v = json.loads(body)
+    expected = revision['sha'] if revision['mode'] == 'production' else 'probe-' + revision['sha']
+    if expected not in [v.get(k) for k in ('releaseSha', 'release', 'sha', 'version')]:
+        raise RuntimeError('/version did not return the exact requested revision')
+    prod = revision['mode'] == 'production'
+    status, headers, body = http('/')
+    if prod:
+        if status != 200 or 'text/html' not in headers.get('content-type', '') or b'iron meridian' not in body.lower():
+            raise RuntimeError('Public entry point did not return Iron Meridian game HTML')
+    elif status != 404 or b'NOT THE GAME' not in body:
+        raise RuntimeError('Probe is not clearly labeled and closed at the root')
+    if http('/healthz', host='invalid.example')[0] != 404:
+        raise RuntimeError('ALB did not reject an unrelated Host')
+
+    def ws(origin):
+        with conn() as raw:
+            key = base64.b64encode(os.urandom(16)).decode('ascii')
+            raw.sendall((f'GET /ws HTTP/1.1\r\nHost: {HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                         f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n\r\n').encode('ascii'))
+            r = http.client.HTTPResponse(raw)
+            r.begin()
+            if r.status == 101:
+                accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode('ascii')).digest()).decode()
+                if r.headers.get('Sec-WebSocket-Accept') != accept:
+                    raise RuntimeError('Bad WebSocket accept header')
+                if not prod:
+                    first = r.fp.read(2)
+                    if len(first) != 2 or first[0] != 0x81 or b'NOT THE GAME' not in r.fp.read(first[1]):
+                        raise RuntimeError('Expected labeled probe frame through the ALB')
+                # Protocol close with client-to-server masking, not an app command.
+                mask = os.urandom(4)
+                raw.sendall(b'\x88\x82' + mask + bytes([0x03 ^ mask[0], 0xE8 ^ mask[1]]))
+            return r.status
+
+    bad = ws('https://invalid.example')
+    good = ws(ORIGIN)
+    if bad not in (400, 401, 403, 404) or good not in ((101, 401) if prod else (101,)):
+        raise RuntimeError(f'WebSocket verification failed (wrong origin {bad}, expected origin {good})')
+    checks = {'tls_sni': HOST, 'health': 200, 'version': expected, 'wrong_host': 404,
+              'expected_origin_ws': good, 'wrong_origin_ws': bad}
+    print(json.dumps(checks), flush=True)
+    return checks
+
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inventory', type=Path, required=True)
-    p.add_argument('operation', choices=['provision'])
+    sub = p.add_subparsers(dest='operation', required=True)
+    for op in ('provision', 'repository', 'publish-dns', 'rollback', 'restart'):
+        sub.add_parser(op)
+    sm = sub.add_parser('smoke')
+    sm.add_argument('--public', action='store_true')
+    d = sub.add_parser('deploy')
+    d.add_argument('--sha', required=True)
+    d.add_argument('--mode', choices=['probe', 'production'], required=True)
+    d.add_argument('--config', type=Path)
     args = p.parse_args()
     project = Project(args.inventory)
+    if args.operation == 'repository':
+        print(project.repository())
+        return
     print(f'Caller {project.id["Arn"]}; region {REGION}; resource prefix {project.name}', flush=True)
-    project.foundation()
-    project.balancers()
+    if args.operation == 'provision':
+        project.foundation()
+        project.balancers()
+    elif args.operation == 'deploy':
+        if (args.mode == 'production') != bool(args.config):
+            p.error('Only production deploys require --config')
+        project.deploy(args.sha, args.mode, args.config)
+    elif args.operation == 'publish-dns':
+        project.publish_dns()
+    elif args.operation == 'smoke':
+        project.smoke(project.revision(project.s['candidate']['arn']), public=args.public)
+    elif args.operation == 'rollback':
+        project.rollback()
+    elif args.operation == 'restart':
+        project.restart()
 
 
 if __name__ == '__main__':
