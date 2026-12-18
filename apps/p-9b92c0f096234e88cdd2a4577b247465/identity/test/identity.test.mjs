@@ -19,8 +19,12 @@ const sha = (x) => createHash('sha256').update(x).digest('hex');
 
 class FixtureStore {
   rows = new Map();
+  failFinalize = false;
   async get(pk) { return structuredClone(this.rows.get(pk) ?? null); }
   async transact(operations) {
+    if (this.failFinalize && operations.some(({row}) => row?.pk.startsWith('E#') && !row.pending && this.rows.get(row.pk)?.pending)) {
+      throw new Error('Synthetic DynamoDB outage during finalize');
+    }
     for (const {action, row, pk, condition} of operations) {
       const key = action === 'put' ? row.pk : pk;
       const current = this.rows.get(key);
@@ -50,6 +54,7 @@ async function fixture(t, { ownerEmailHash = sha(ownerMailbox) } = {}) {
   const records = new Map();
   const failures = [];
   const attempts = [];
+  const controls = {};
   function confirmed(email, overrides = {}) { records.set(email, { password, sub: `sub-${email}`, confirmed: true, ...overrides }); }
   const provider = {
     async keyedHash(purpose, value) { return createHmac('sha256', 'fixture only').update(purpose + '\0' + value).digest('base64url'); },
@@ -76,7 +81,7 @@ async function fixture(t, { ownerEmailHash = sha(ownerMailbox) } = {}) {
       attempts.push('reset');
       if (entered !== code || !records.get(email)?.confirmed) throw new IdentityError(400, 'invalid_code', 'Invalid fixture recovery');
       records.get(email).password = next;
-      return this.authenticate(email, next);
+      if (controls.ambiguousReset) throw new Error('Synthetic lost response after Cognito accepted reset');
     },
   };
   const identity = createIdentity({ origin, store, provider, now, adminEnabled:true, ownerSub: '', ownerEmailHash, trustALB: true, log: (data) => failures.push(data) });
@@ -84,7 +89,7 @@ async function fixture(t, { ownerEmailHash = sha(ownerMailbox) } = {}) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
-    assert.deepEqual(failures, []);
+    assert.deepEqual(failures.map(({action}) => action), controls.expectedFailures ?? []);
   });
   const base = `http://127.0.0.1:${server.address().port}/api/identity/`;
   const newClient = (suppliedCookie = '') => {
@@ -105,7 +110,7 @@ async function fixture(t, { ownerEmailHash = sha(ownerMailbox) } = {}) {
     };
     return { send, header, read: () => identity.session({ headers: { cookie: header() } }) };
   };
-  return { store, identity, confirmed, records, attempts, newClient, step: (n) => { clock += n; }, now };
+  return { store, identity, confirmed, records, attempts, controls, newClient, step: (n) => { clock += n; }, now };
 }
 
 async function ok(client, action, json) {
@@ -224,6 +229,40 @@ test('confirmed password recovery invalidates prior account sessions while faile
   delete records.get(mail).authAt;
   step(1);
   assert.deepEqual((await signIn(browser,mail,replacement)).profile,proper);
+});
+
+test('an ambiguous provider response leaves old sessions unusable and allows fresh login after the bounded lock', async (t) => {
+  const {newClient, confirmed, step, controls} = await fixture(t);
+  confirmed(mail);
+  controls.ambiguousReset = true;
+  controls.expectedFailures = ['reset_provider_unconfirmed'];
+  const old = newClient(), recovery = newClient();
+  await signIn(old);
+  const reply = await recovery.send('reset',{email:mail,code,password:replacement});
+  assert.equal(reply.status,503);
+  assert.equal(reply.body.error.code,'reset_signin_required');
+  assert.equal((await old.send('session')).body.error.code,'recovery_in_progress');
+  assert.equal((await recovery.send('signin',{email:mail,password:replacement})).status,503);
+  step(26);
+  assert.equal(await old.read(),null);
+  assert.equal((await recovery.send('signin',{email:mail,password})).status,401);
+  assert.equal((await signIn(recovery,mail,replacement)).kind,'account');
+});
+
+test('DynamoDB finalization failure after accepted reset does not resuscitate old sessions', async (t) => {
+  const {newClient, confirmed, step, store, controls} = await fixture(t);
+  confirmed(mail);
+  const old = newClient(), recovery = newClient();
+  await signIn(old);
+  store.failFinalize = true;
+  controls.expectedFailures = ['reset_finalize_failed'];
+  const reply = await recovery.send('reset',{email:mail,code,password:replacement});
+  assert.equal(reply.status,503);
+  assert.equal(reply.body.error.code,'reset_signin_required');
+  store.failFinalize = false;
+  step(26);
+  assert.equal(await old.read(),null);
+  assert.equal((await signIn(recovery,mail,replacement)).kind,'account');
 });
 
 test('authority is provider-verified, pinned to first exact subject, and never browser asserted', async (t) => {

@@ -99,10 +99,14 @@ export function createCognito({ region, poolId, clientId, secretId }) {
       try {
         await send(new ConfirmForgotPasswordCommand({ ...options, ConfirmationCode: code, Password: password }));
       } catch (error) {
+        // Only definitive provider rejections let the adapter restore the previous epoch.
+        // A timeout, connection reset, or unexpected AWS failure could follow a committed change.
+        const definitive = ['UserNotFoundException', 'UserNotConfirmedException', 'InvalidParameterException',
+          'NotAuthorizedException', 'CodeMismatchException', 'ExpiredCodeException', 'InvalidPasswordException',
+          'PasswordHistoryPolicyViolationException', 'LimitExceededException', 'TooManyRequestsException', 'TooManyFailedAttemptsException'];
+        if (!definitive.includes(error.name)) throw error;
         providerError(error, new IdentityError(400, 'reset_failed', 'The password reset was not accepted. Request a new code and try again.'));
       }
-      try { return await authenticate(email, password); }
-      catch { throw new IdentityError(503, 'reset_signin_required', 'Your password changed, but we could not verify the update. Try signing in with the new password.'); }
     },
   };
 }

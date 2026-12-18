@@ -12,8 +12,10 @@ const DAY = 24 * 60 * 60;
 const GUEST_TTL = 30 * DAY;
 const ACCOUNT_TTL = DAY;
 const OWNER_TTL = 8 * 60 * 60;
+const AUTH_STATE_TTL = 30 * DAY;
 const SIGNUP_TTL = 2 * DAY;
 const CHECKPOINT_TTL = 7 * DAY;
+const RECOVERY_LOCK_SECONDS = 25;
 const CONFIG_KEY = 'CONFIG#arena';
 const OWNER_KEY = 'ADMIN#owner';
 const PREFIX = '/api/identity/';
@@ -27,6 +29,8 @@ const remove = (pk, condition) => ({ action: 'delete', pk, condition });
 const check = (pk, condition) => ({ action: 'check', pk, condition });
 const version = (row) => ({ version: row.version });
 const missing = () => new IdentityError(503, 'temporarily_unavailable', 'Identity service is temporarily unavailable. Try again shortly.');
+const pendingReset = () => new IdentityError(503, 'recovery_in_progress', 'Password recovery is in progress. Wait a moment, then try again.');
+const uncertainReset = () => new IdentityError(503, 'reset_signin_required', 'The password change could not be verified. Wait a moment, then try signing in.');
 const throttle = () => new IdentityError(429, 'try_later', 'Too many requests. Wait a few minutes and try again.');
 
 export function createIdentity({
@@ -49,27 +53,38 @@ export function createIdentity({
   if (parsedOrigin.protocol !== 'https:' || parsedOrigin.origin !== origin) throw new Error('IRON_ORIGIN must be the exact HTTPS origin');
   if (ownerEmailHash && !/^[0-9a-f]{64}$/.test(ownerEmailHash)) throw new Error('IRON_ADMIN_EMAIL_SHA256 must be a lowercase SHA-256 digest');
   const canAdmin = adminEnabled && Boolean(ownerEmailHash);
+  const ownerPolicy = canAdmin ? digest(`${ownerEmailHash}\0${ownerSub ?? ''}`) : null;
   // Authority is tied to an object minted by this adapter and a current durable session, not to
   // properties a caller could copy off a JSON response or construct from an inbound packet.
   const snapshots = new WeakMap();
 
   const validSession = (sessionRow) => ({ playerId: sessionRow.playerId, authEpoch: sessionRow.authEpoch, expiresAfter: now() });
-  const profileRow = (pk, fields = {}) => ({ pk, version: 1, authEpoch: 0, invalidBefore: 0, customized: false,
+  const profileRow = (pk, fields = {}) => ({ pk, version: 1, customized: false,
     profile: { ...PROFILE_DEFAULT }, progress: mergeProgress(), ...fields });
-  const makeSession = (player, admin) => {
+  const emailRowKey = async (email) => `E#${await provider.keyedHash('auth-epoch', email)}`;
+  const authRow = (pk) => ({ pk, version: 1, epoch: 0, invalidBefore: 0, expiresAt: now() + AUTH_STATE_TTL });
+  const hasRecoveryLock = (row) => row?.pending?.until > now();
+  const makeSession = (player, admin, authState) => {
     const raw = randomBytes(32).toString('base64url');
     const maxAge = player.pk.startsWith('G#') ? GUEST_TTL : admin ? OWNER_TTL : ACCOUNT_TTL;
     return { raw, maxAge, row: { pk: `S#${digest(raw)}`, playerId: player.pk, expiresAt: now() + maxAge,
-      authEpoch: player.authEpoch, ownerProof: admin } };
+      authEpoch: authState?.epoch ?? 0, emailKey: authState?.pk, ownerProof: admin, ownerPolicy: admin ? ownerPolicy : undefined } };
   };
 
   async function contextForKey(key) {
     const sessionRow = await store.get(key);
     if (!sessionRow || sessionRow.expiresAt <= now()) return null;
-    const player = await store.get(sessionRow.playerId);
-    if (!player || player.link || (player.expiresAt && player.expiresAt <= now()) || player.authEpoch !== sessionRow.authEpoch) return null;
-    const ownerTrusted = canAdmin && sessionRow.ownerProof && (await store.get(OWNER_KEY))?.playerId === player.pk;
-    return { sessionRow: { ...sessionRow, ownerProof: ownerTrusted === true }, player };
+    const isAccount = sessionRow.playerId.startsWith('A#');
+    const [player, authState, pin] = await Promise.all([
+      store.get(sessionRow.playerId),
+      isAccount && sessionRow.emailKey ? store.get(sessionRow.emailKey) : null,
+      canAdmin && sessionRow.ownerProof && sessionRow.ownerPolicy === ownerPolicy ? store.get(OWNER_KEY) : null,
+    ]);
+    if (!player || player.link || (player.expiresAt && player.expiresAt <= now())) return null;
+    if (isAccount && hasRecoveryLock(authState)) throw pendingReset();
+    if (isAccount && (!authState || authState.epoch !== sessionRow.authEpoch)) return null;
+    const ownerTrusted = pin?.playerId === player.pk;
+    return { sessionRow: { ...sessionRow, ownerProof: ownerTrusted === true }, player, authState };
   }
   async function readContext(req) {
     const raw = getCookie(req, SESSION_COOKIE);
@@ -123,19 +138,24 @@ export function createIdentity({
       const ctx = await readContext(req);
       if (!ctx) throw expired();
       const updated = { ...ctx.player, profile, customized: true, version: ctx.player.version + 1 };
-      await store.transact([check(ctx.sessionRow.pk, validSession(ctx.sessionRow)), put(updated, version(ctx.player))]);
+      const operations = [check(ctx.sessionRow.pk, validSession(ctx.sessionRow)), put(updated, version(ctx.player))];
+      if (ctx.authState) operations.push(check(ctx.authState.pk, version(ctx.authState)));
+      await store.transact(operations);
       return view({ ...ctx, player: updated });
     });
   }
   async function login(req, res, auth) {
     const id = accountKey(auth);
+    const emailKey = await emailRowKey(auth.verifiedEmail);
     return retry(async () => {
       const ctx = await readContext(req);
       if (ctx?.player.pk.startsWith('A#') && ctx.player.pk !== id) {
         throw new IdentityError(409, 'signout_first', 'Sign out before switching to a different account.');
       }
-      const existing = await store.get(id);
-      if (existing?.invalidBefore >= auth.authAt) throw expired();
+      const [existing, storedAuth] = await Promise.all([store.get(id), store.get(emailKey)]);
+      if (hasRecoveryLock(storedAuth)) throw pendingReset();
+      if (storedAuth?.invalidBefore >= auth.authAt) throw expired();
+      const authState = storedAuth ?? authRow(emailKey);
       const guest = ctx?.player.pk.startsWith('G#') ? ctx.player : null;
       let player = existing ?? profileRow(id);
       const operations = [];
@@ -157,21 +177,67 @@ export function createIdentity({
       }
       if (!existing || guest) operations.push(put(player, existing ? version(existing) : absent));
       else operations.push(check(id, version(existing)));
-      const fresh = makeSession(player, admin);
+      if (!storedAuth) operations.push(put(authState));
+      else if (!storedAuth.expiresAt || storedAuth.expiresAt < now() + AUTH_STATE_TTL - DAY) {
+        const { pending: _ended, ...persist } = storedAuth;
+        operations.push(put({ ...persist, expiresAt: now() + AUTH_STATE_TTL, version: storedAuth.version + 1 }, version(storedAuth)));
+      } else operations.push(check(emailKey, version(storedAuth)));
+      const fresh = makeSession(player, admin, authState);
       operations.push(put(fresh.row));
       if (ctx) operations.push(remove(ctx.sessionRow.pk, validSession(ctx.sessionRow)));
       await store.transact(operations);
       return issue(res, player, fresh);
     });
   }
-  async function revokeAfterPasswordReset(auth, invalidBefore) {
-    const id = accountKey(auth);
-    return retry(async () => {
-      const player = await store.get(id);
-      const updated = player ? { ...player, authEpoch: player.authEpoch + 1, version: player.version + 1,
-        invalidBefore: Math.max(player.invalidBefore, invalidBefore) } : profileRow(id, { authEpoch: 1, invalidBefore });
-      await store.transact([put(updated, player ? version(player) : absent)]);
+  async function finishRecovery(key, recoveryId, rejected) {
+    await retry(async () => {
+      const row = await store.get(key);
+      if (row?.pending?.id !== recoveryId) throw uncertainReset();
+      const { pending, ...state } = row;
+      const next = { ...state, version: row.version + 1,
+        epoch: rejected ? pending.epoch : row.epoch,
+        invalidBefore: Math.max(pending.invalidBefore, rejected ? 0 : now()),
+      };
+      await store.transact([put(next, version(row))]);
     });
+  }
+  async function resetPassword(email, code, password) {
+    const key = await emailRowKey(email);
+    const recoveryId = randomUUID();
+    await retry(async () => {
+      const existing = await store.get(key);
+      if (hasRecoveryLock(existing)) throw pendingReset();
+      const before = existing ?? { ...authRow(key), expiresAt: now() + DAY };
+      const until = now() + RECOVERY_LOCK_SECONDS;
+      // Fence old application sessions BEFORE the provider can accept a new password.
+      // An abandoned lock expires for new login, but the incremented epoch is never rolled back
+      // unless Cognito explicitly rejects the code/request. No post-reset JWT is needed.
+      const next = { ...before, version: existing ? before.version + 1 : before.version,
+        epoch: before.epoch + 1, invalidBefore: Math.max(before.invalidBefore, until),
+        pending: { id: recoveryId, until, epoch: before.epoch, invalidBefore: before.invalidBefore },
+      };
+      next.expiresAt = Math.max(next.expiresAt ?? 0, now() + DAY);
+      await store.transact([put(next, existing ? version(existing) : absent)]);
+    });
+    try {
+      await provider.reset(email, code, password);
+    } catch (error) {
+      if (!(error instanceof IdentityError) || error.status >= 500) {
+        log({ action: 'reset_provider_unconfirmed', kind: error?.name, providerRequestId: error?.$metadata?.requestId });
+        throw uncertainReset();
+      }
+      try { await finishRecovery(key, recoveryId, true); }
+      catch (failure) {
+        log({ action: 'reset_restore_failed', kind: failure?.name, providerRequestId: failure?.$metadata?.requestId });
+        throw uncertainReset();
+      }
+      throw error;
+    }
+    try { await finishRecovery(key, recoveryId, false); }
+    catch (failure) {
+      log({ action: 'reset_finalize_failed', kind: failure?.name, providerRequestId: failure?.$metadata?.requestId });
+      throw uncertainReset();
+    }
   }
   async function takeRate(scope, ip, email, width, traffic, perEmail) {
     const slot = Math.floor(now() / width);
@@ -251,8 +317,8 @@ export function createIdentity({
         if (action === 'reset') {
           const code = codeInput(form.code);
           const password = passwordInput(form.password, true);
-          await takeRate('confirmation_check', ip, email, 300, 50, 10);
-          await revokeAfterPasswordReset(await provider.reset(email, code, password), now());
+          await takeRate('recovery_check', ip, email, 300, 40, 5);
+          await resetPassword(email, code, password);
         }
         json(res, 200, { ok: true });
       }
@@ -304,7 +370,7 @@ export function createIdentity({
       if ((row?.version ?? 0) !== expectedRevision) throw conflict();
       const revision = expectedRevision + 1;
       await store.transact([
-        check(key, validSession(ctx.sessionRow)), check(ctx.player.pk, { authEpoch: ctx.sessionRow.authEpoch }),
+        check(key, validSession(ctx.sessionRow)), check(ctx.authState.pk, version(ctx.authState)),
         check(OWNER_KEY, { playerId: ctx.player.pk }),
         put({ pk: CONFIG_KEY, version: revision, json: serialized }, row ? version(row) : absent),
       ]);
