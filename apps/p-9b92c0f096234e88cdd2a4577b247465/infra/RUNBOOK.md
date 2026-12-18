@@ -70,6 +70,30 @@ The immutable ECR tag is the full source SHA. The build only exports `server.mjs
 
 For prelaunch plumbing only, use `publish.sh "$I" probe`, then `run deploy --mode probe --sha "$(git rev-parse HEAD)"` and `run smoke`. The probe serves labeled health/version, returns 404 at `/`, and sends a fixed labeled WSS frame for the canonical origin. Its revision cannot satisfy `publish-dns`. Do not deploy it while the game CNAME exists. When preserving a temporary prelaunch deployment beyond its active test window, check cost and scale probe tasks to zero if needed; reverify before launch.
 
+### Exact-revision staging once production is live
+
+`candidate.py` provisions a separate temporary ECS service, ALB, target group and paired security groups without changing the existing service, ALB, or DNS. It reuses only already-verified project VPC/subnets, ECS cluster, ECR, logs, scoped application role and identity binding, and registers the one digest-pinned task revision to use in **both** temporary and live services. Before starting the stage, it launches a one-shot table/secret read under the exact role and image. There is no new public DNS record. The stage ALB uses the same canonical host rule and valid TLS certificate; override name resolution in one fresh test browser only. Never alter system DNS or mix a production browser profile or real account into stage. Only synthetic accounts or separate guest sessions are appropriate when the existing pool and progress table are shared.
+
+```bash
+QA=/absolute/private/path/iron-qa-inventory.json
+QA_PRE=/absolute/private/path/iron-qa-browser.json
+qa() { python3 "$OPS/candidate.py" --prod "$I" --qa "$QA" "$@"; }
+# RELEASE_SHA is the reviewed successor; BASELINE_SHA is the currently accepted public SHA.
+"$OPS/publish.sh" "$I" "$RELEASE_SHA"
+qa stage --sha "$RELEASE_SHA" --baseline "$BASELINE_SHA" --config "$C"
+node "$OPS/browser-smoke.mjs" "$RELEASE_SHA" pre-dns "$QA" >"$QA_PRE"
+# First wait for independent QA and like-for-like baseline/candidate real-user evidence.
+qa promote --sha "$RELEASE_SHA" --baseline "$BASELINE_SHA" --browser-evidence "$QA_PRE"
+# Independently verify sustained movement/fire, and test a client-only network interruption.
+# Do not force another ECS restart
+# unless a new recovery drill is explicitly necessary.
+node "$OPS/browser-smoke.mjs" "$RELEASE_SHA" public "$I" client-reconnect >"$LIVE"
+run accept-release --browser-evidence "$LIVE"
+qa retire
+```
+
+The extra ALB, Fargate task and public IPv4 addresses cost approximately $0.04984/hour before metering; remove the temporary resources after QA rather than keeping the lane warm. Stage and public tasks emit the same metrics schema and use distinct log streams; scope telemetry comparisons to the exact running task's log stream. If any update or retirement result is uncertain, inspect the exact service deployment, task and resource state before retrying. `promote` is deliberately guarded by the current accepted live baseline so it cannot replay the same update. Last accepted public baseline remains the rollback target until the successor passes public play and reconnect. Retain the private QA inventory as evidence; use a new inventory only after confirming the old lane has been fully retired.
+
 ## Public acceptance, recovery, and rollback
 
 1. Check Route 53 CNAME via the delegated zone and public hostname resolution. `smoke --public` requires the exact stable revision, actual running task digest and IP matching the single healthy ALB target, valid TLS, `/healthz`, exact `/version`, actual game HTML, unrelated Host rejection and rejection of both absent and wrong WSS Origin. With the exact Origin, both a fresh anonymous upgrade (no cookies) and a guest-session upgrade must get a welcome, an authoritative snapshot containing their tank, and an app-level pong. This is not a browser, visual, combat, or registered identity test.

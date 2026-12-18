@@ -12,7 +12,8 @@ const host = 'game.apps.co.carloperottino.com';
 const origin = `https://${host}`;
 const [sha, mode, inventory, restartFlag] = process.argv.slice(2);
 assert(/^[0-9a-f]{40}$/.test(sha ?? ''), 'Supply the exact release SHA');
-assert(['public', 'pre-dns'].includes(mode), 'Usage: browser-smoke.mjs SHA public|pre-dns INVENTORY [restart]');
+assert(['public', 'pre-dns'].includes(mode) && [undefined, 'restart', 'client-reconnect'].includes(restartFlag),
+  'Usage: browser-smoke.mjs SHA public|pre-dns INVENTORY [restart|client-reconnect]');
 const state = JSON.parse(await readFile(inventory, 'utf8'));
 assert.equal(state.host, host);
 assert.equal(state.candidate?.mode, 'production');
@@ -39,7 +40,7 @@ try {
       viewport: { width: 430, height: 860 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
     } : { viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
-    const stats = { page, id: null, firstId: null, welcomes: 0, closes: 0, snapshots: 0, own: null, recent: [], input: 0, errors: 0 };
+    const stats = { page, context, id: null, welcomes: 0, closes: 0, snapshots: 0, own: null, recent: [], input: 0, errors: 0 };
     page.on('pageerror', () => stats.errors++);
     page.on('websocket', ws => {
       if (ws.url() !== `wss://${host}/ws`) return;
@@ -53,7 +54,6 @@ try {
             ? gunzipSync(payload, { maxOutputLength: 1024 * 1024 }).toString('utf8') : payload);
           if (msg.t === 'welcome') {
             stats.id = msg.id;
-            stats.firstId ??= msg.id;
             stats.welcomes++;
           }
           if (msg.t === 'snapshot' && Array.isArray(msg.tanks)) {
@@ -105,7 +105,24 @@ try {
     await a.page.keyboard.up('w');
   }
   let recovered = false;
+  let clientReconnect = false;
+  if (restartFlag === 'client-reconnect') {
+    const before = { aId: a.id, aCloses: a.closes, aWelcome: a.welcomes, bId: b.id, bCloses: b.closes };
+    const nav = await a.page.evaluate(() => performance.timeOrigin);
+    await a.context.setOffline(true);
+    try {
+      await until('desktop client observes its own network interruption', 10_000, () => a.closes > before.aCloses);
+    } finally {
+      await a.context.setOffline(false);
+    }
+    await until('desktop client automatically rejoins the still-live arena', 30_000, () =>
+      a.welcomes > before.aWelcome && a.id !== before.aId && b.id === before.bId && b.closes === before.bCloses &&
+      a.own && a.recent.includes(b.id) && b.recent.includes(a.id));
+    assert.equal(await a.page.evaluate(() => performance.timeOrigin), nav, 'Rejoin without page navigation');
+    clientReconnect = true;
+  }
   if (restartFlag === 'restart') {
+    const baseline = clients.map(({ id, closes, welcomes }) => ({ id, closes, welcomes }));
     const fn = fileURLToPath(new URL('./ironops.py', import.meta.url));
     const restart = spawn('python3', [fn, '--inventory', inventory, 'restart'], { stdio: ['ignore', process.stderr, 'inherit'] });
     const exited = new Promise((resolve, reject) => {
@@ -113,7 +130,8 @@ try {
       restart.once('exit', code => code === 0 ? resolve() : reject(new Error(`ECS restart exited ${code}`)));
     });
     await Promise.all([exited, until('both already-open guest clients rejoined a replacement task', 420_000, () =>
-      clients.every(c => c.closes > 0 && c.welcomes > 1 && c.id !== c.firstId && c.own) &&
+      clients.every((c, i) => c.closes > baseline[i].closes && c.welcomes > baseline[i].welcomes &&
+        c.id !== baseline[i].id && c.own) &&
       a.recent.includes(b.id) && b.recent.includes(a.id))]);
     recovered = true;
   }
@@ -121,7 +139,8 @@ try {
   console.log(JSON.stringify({ origin, sha, revision: state.candidate.arn, at: new Date().toISOString(), publicDns: mode === 'public',
     automaticNonAdminGuestBootstrap: true, desktopAndMobileTwoGuestsInSameArena: true,
     renderedCanvas: true, desktopInputMovedAuthoritativeTank: true,
-    rejoinedAfterTaskReplacement: recovered, uncaughtClientExceptions: clients.reduce((n, c) => n + c.errors, 0) }));
+    rejoinedAfterTaskReplacement: recovered, rejoinedAfterClientNetworkInterruption: clientReconnect,
+    uncaughtClientExceptions: clients.reduce((n, c) => n + c.errors, 0) }));
 } finally {
   await browser.close();
 }

@@ -78,20 +78,22 @@ def tagmap(tags):
 
 
 class Project:
-    def __init__(self, state_path):
+    def __init__(self, state_path, *, qa=False):
         self.p = state_path
         self.s = json.loads(self.p.read_text()) if self.p.exists() else {}
         self.lock = threading.Lock()
         self.checked_work_role = None
         self.id = cli('sts', 'get-caller-identity')
         self.account = self.id['Account']
-        self.name = env('AWS_PREFIX') + SUFFIX
-        self.balancer = env('BALANCER_PREFIX') + 'iron-meridian'
+        self.root_name = env('AWS_PREFIX') + SUFFIX
+        self.name = self.root_name + ('-qa' if qa else '')
+        self.balancer = env('BALANCER_PREFIX') + ('iron-qa' if qa else 'iron-meridian')
         self.base = json.loads(env('AWS_TAGS'))
         self.owner = self.base | {'perottino:application': 'iron-meridian', 'iron-meridian:product': PRODUCT}
-        self.log = '/ecs/' + self.name
+        self.lane = {'iron-meridian:lane': 'temporary-qa'} if qa else {}
+        self.log = '/ecs/' + self.root_name
         self.registry = f'{self.account}.dkr.ecr.{REGION}.amazonaws.com'
-        self.repo = self.registry + '/' + self.name
+        self.repo = self.registry + '/' + self.root_name
         self.sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).parent, text=True).strip()
         assert re.fullmatch('[0-9a-f]{40}', self.sha)
         self.now = datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -105,7 +107,7 @@ class Project:
                     product=PRODUCT, host=HOST, balancer_name=self.balancer)
 
     def tags(self, sha=None, **extra):
-        return self.owner | {'iron-meridian:commit': sha or self.sha, 'iron-meridian:created': self.now} | extra
+        return self.owner | self.lane | {'iron-meridian:commit': sha or self.sha, 'iron-meridian:created': self.now} | extra
 
     def array(self, sha=None, lower=False, **extra):
         key, value = ('key', 'value') if lower else ('Key', 'Value')
@@ -298,7 +300,7 @@ class Project:
                 f.result()
 
     def repository(self):
-        r = cli('ecr', 'describe-repositories', '--repository-names', self.name)['repositories'][0]
+        r = cli('ecr', 'describe-repositories', '--repository-names', self.root_name)['repositories'][0]
         if (r['repositoryUri'] != self.repo or r['repositoryArn'] != self.s.get('ecr')
             or r['imageTagMutability'] != 'IMMUTABLE'):
             raise RuntimeError('Repository does not match immutable project inventory')
@@ -585,7 +587,7 @@ class Project:
             role_ok = role is None
         if expected_task_role is not None:
             role_ok = role_ok and role == expected_task_role
-        if (x['arn'] != arn or x['family'] != self.name or x['status'] != 'ACTIVE'
+        if (x['arn'] != arn or x['family'] != self.root_name or x['status'] != 'ACTIVE'
             or len(x['images']) != 1 or not re.fullmatch(re.escape(self.repo) + r'@sha256:[a-f0-9]{64}', x['images'][0])
             or not re.fullmatch(r'[a-f0-9]{40}', release or '') or mode not in ('probe', 'production')
             or x['execution'] != env('ECS_EXECUTION_ROLE_ARN')
