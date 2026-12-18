@@ -5,12 +5,12 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { actor, check, distance, frameSample, linked, need, recorder, safeError, touch, turn, until, world } from './lib.mjs';
+import { actor, check, distance, frameSample, linked, mutuallyPresent, need, recorder, safeError, touch, turn, until, world } from './lib.mjs';
 
 const LIVE = 'https://game.apps.co.carloperottino.com';
-const worldSteps = ['initial-shared-world', 'two-guests', 'desktop-movement', 'desktop-independent-aim', 'desktop-fire', 'phone-touch-combination', 'duel-death-respawn', 'desktop-reconnect', 'desktop-frame-pacing', 'phone-frame-pacing'];
+const worldSteps = ['initial-shared-world', 'two-guests', 'desktop-movement', 'desktop-independent-aim', 'desktop-fire', 'phone-drive-without-fire', 'phone-touch-combination', 'duel-death-respawn', 'desktop-reconnect', 'desktop-reconnect-post-control', 'desktop-frame-pacing', 'phone-frame-pacing'];
 const manualSteps = ['visual-fun-accessibility', 'account-journey', 'progress-persistence', 'account-recovery', 'admin-authorization'];
-const plannedWorldSteps = (cfg) => cfg.botCombat ? [...worldSteps, 'bot-combat-death-respawn'] : worldSteps;
+const plannedWorldSteps = (cfg) => cfg.botCombat ? [...worldSteps, 'bot-combat-death-respawn', 'bot-combat-post-respawn-control'] : worldSteps;
 const variant = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   phone: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true,
@@ -103,6 +103,37 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
     const state = await read(peer);
     return state?.connected && actor(state, id);
   };
+  const observeDrive = async (page, peer, id, drive, notSeen) => {
+    const before = await until(async () => {
+      const [self, other] = await Promise.all([fromPeer(page, id), fromPeer(peer, id)]);
+      return self?.alive && other?.alive && self.life === other.life && other;
+    }, 'movement-baseline-not-live-on-both');
+    // Watch while the keys are held: waiting until dispatch returns misses
+    // short live intervals whenever a bot destroys the test tank immediately after.
+    let observe = true;
+    const motion = until(async () => {
+      if (!observe) return { stopped: true };
+      const after = await fromPeer(peer, id);
+      if (!after) return false;
+      if (after.life !== before.life || !after.alive) return { ended: true };
+      const units = distance(before, after);
+      return units >= moveMin && { units };
+    }, notSeen, { ms: 8_000, every: 45 }).then((result) => ({ result }), (error) => ({ error }));
+    try {
+      await drive(page);
+      const { result, error } = await motion;
+      if (error) throw error;
+      check(result.ended || Number.isFinite(result.units), notSeen);
+      return result;
+    } finally { observe = false; }
+  };
+  const confirmedDrive = async (page, peer, id, drive, notSeen, maxRuns = 1) => {
+    for (let i = 0; i < maxRuns; i++) {
+      const result = await observeDrive(page, peer, id, drive, notSeen);
+      if (!result.ended) return { worldUnitsMoved: Math.round(result.units), ...(i ? { lifeInterruptedAttempts: i } : {}) };
+    }
+    need(false, 'life-ended-during-movement-observation');
+  };
   const quietForFire = async (page, ids) => {
     if (cfg.mode !== 'live' && !cfg.stageIp) return;
     const state = await read(page);
@@ -142,21 +173,33 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       ids.d = a.self; ids.p = b.self;
     })) return;
 
+    await run('phone-drive-without-fire', async () => {
+      need(adapter.driveTouch, 'touch-drive-mapping-missing');
+      return confirmedDrive(p, d, ids.p,
+        (page) => touch(page, (send) => adapter.driveTouch(page, send), { minContacts: 1 }),
+        'touch-move-not-seen-by-desktop', 2);
+    });
+
     await run('desktop-movement', async () => {
       need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
-      const before = check(await fromPeer(p, ids.d), 'desktop-actor-missing-on-phone');
-      await adapter.driveDesktop(d);
-      const moved = await until(async () => {
-        const after = await fromPeer(p, ids.d);
-        return after && after.alive && after.life === before.life && distance(before, after) >= moveMin && after;
-      }, 'desktop-move-not-seen-by-phone');
-      return { worldUnitsMoved: Math.round(distance(before, moved)) };
+      return confirmedDrive(d, p, ids.d, adapter.driveDesktop, 'desktop-move-not-seen-by-phone');
     });
 
     await run('desktop-independent-aim', async () => {
       need(adapter.aimDesktop && adapter.driveAimDesktop, 'desktop-aim-mapping-missing');
-      await sleep(350); // coast from the prior, released keys
-      const before = check(await fromPeer(p, ids.d), 'desktop-actor-missing-on-phone');
+      let anchor;
+      const before = await until(async () => {
+        const state = await read(p), pose = state?.connected && actor(state, ids.d);
+        if (!pose?.alive) { anchor = null; return false; }
+        // Verify a genuine stop after the prior, released drive keys. A fixed
+        // sleep does not guarantee it when rendering or delivery stalls.
+        const now = performance.now();
+        if (!anchor || anchor.pose.life !== pose.life || distance(anchor.pose, pose) > stillMax / 4) {
+          anchor = { tick: state.tick, pose, at: now };
+          return false;
+        }
+        return state.tick > anchor.tick && now - anchor.at >= 175 && pose;
+      }, 'stable-idle-aim-baseline-not-established');
       await adapter.aimDesktop(d);
       const aimed = await until(async () => {
         const now = await fromPeer(p, ids.d);
@@ -207,7 +250,7 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
     if (cfg.botCombat) {
       steps.add('duel-death-respawn');
       r.blocked('duel-death-respawn', 'bot-combat-is-not-guest-duel');
-      await run('bot-combat-death-respawn', async () => {
+      const respawned = await run('bot-combat-death-respawn', async () => {
         need(adapter.botEncounter, 'bot-encounter-ui-mapping-missing');
         const state = check(await read(p), 'bot-encounter-world-unavailable');
         const subject = check(actor(state, ids.d), 'desktop-actor-missing-on-phone');
@@ -224,15 +267,14 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
           const now = state?.connected && actor(state, ids.d);
           return now?.alive && now.life > subject.life && now.hp > 0;
         }), 'bot-encounter-respawn-not-seen', { ms: 12_000 });
-        const before = await fromPeer(p, ids.d);
-        await adapter.driveDesktop(d);
-        await until(async () => {
-          const after = await fromPeer(p, ids.d);
-          return after?.alive && after.life === before.life && distance(before, after) >= moveMin;
-        }, 'bot-encounter-return-to-control-not-seen');
         return { respawnNoticeSeen: visible };
       });
+      if (respawned) await run('bot-combat-post-respawn-control', async () => {
+        need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
+        return confirmedDrive(d, p, ids.d, adapter.driveDesktop, 'bot-encounter-return-to-control-not-seen');
+      });
     } else await run('duel-death-respawn', async () => {
+      need(cfg.mode !== 'live' || cfg.controlledDuel, 'controlled-live-duel-window-not-confirmed');
       need(adapter.duel, 'duel-mapping-missing');
       need(adapter.killsBetween, 'duel-credit-observer-missing');
       const a = check(await read(d), 'duel-world-unavailable');
@@ -261,10 +303,11 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
       return inputEvidence;
     });
 
-    await run('desktop-reconnect', async () => {
-      need(adapter.socketPath && /^\/[^?#]*$/.test(adapter.socketPath) && adapter.driveDesktop, 'socket-reconnect-mapping-missing');
-      const context = await browser.newContext(variant.desktop);
-      try {
+    let recoveryContext, recovered;
+    try {
+      const rejoined = await run('desktop-reconnect', async () => {
+        need(adapter.socketPath && /^\/[^?#]*$/.test(adapter.socketPath), 'socket-reconnect-mapping-missing');
+        const context = recoveryContext = await browser.newContext(variant.desktop);
         const gate = await wsGate(context, cfg.origin, adapter.socketPath);
         const temp = await context.newPage();
         temp.setDefaultTimeout(5_000);
@@ -273,7 +316,7 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         await adapter.enterGuest(temp, 'reconnect');
         const before = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.active && linked(a, b) && [a, b];
+          return gate.active && mutuallyPresent(a, b) && [a, b];
         }, 'reconnect-guest-not-linked');
         let navigations = 0;
         temp.on('framenavigated', (frame) => { if (frame === temp.mainFrame()) navigations++; });
@@ -291,20 +334,20 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         } finally { gate.restore(); }
         const resumed = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.attempts > actions && linked(a, b) && a.world === before[0].world && a.tick > before[0].tick && a;
+          return gate.attempts > actions && mutuallyPresent(a, b) && a.world === before[0].world && a.tick > before[0].tick && a;
         }, 'automatic-live-rejoin-failed', { ms: 15_000 });
         check(navigations === 0, 'reconnect-required-navigation');
         check(signalled, 'disconnect-not-signalled');
-        const pose = check(await fromPeer(p, resumed.self), 'reconnected-guest-missing-on-phone');
-        await adapter.driveDesktop(temp);
-        await until(async () => {
-          const now = await fromPeer(p, resumed.self);
-          return now && now.alive && distance(pose, now) >= moveMin;
-        }, 'reconnected-movement-not-seen');
-        return { msFromDropToVerifiedPlay: Math.round(performance.now() - start), sameGuestActor: resumed.self === before[0].self,
+        recovered = { page: temp, id: resumed.self, start };
+        return { msFromDropToSharedState: Math.round(performance.now() - start), sameGuestActor: resumed.self === before[0].self,
           visibleDisconnectChecked: typeof adapter.reconnecting === 'function' };
-      } finally { await context.close(); }
-    });
+      });
+      if (rejoined) await run('desktop-reconnect-post-control', async () => {
+        need(adapter.driveDesktop, 'desktop-drive-mapping-missing');
+        const movement = await confirmedDrive(recovered.page, p, recovered.id, adapter.driveDesktop, 'reconnected-movement-not-seen', 2);
+        return { ...movement, msFromDropToVerifiedPlay: Math.round(performance.now() - recovered.start) };
+      });
+    } finally { await recoveryContext?.close(); }
 
     await run('desktop-frame-pacing', () => frameSample(d));
     await run('phone-frame-pacing', () => frameSample(p));

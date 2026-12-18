@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "time": "2026-12-18T18:03:32.953Z",
+  "mode": "live",
+  "origin": "https://game.apps.co.carloperottino.com",
+  "expectedRevision": "62f042d2ee83931ca7efb61468bd80593ee6ebb8",
+  "steps": [
+    {
+      "id": "load-adapter",
+      "status": "pass",
+      "elapsedMs": 10
+    },
+    {
+      "id": "desktop-navigate",
+      "status": "fail",
+      "elapsedMs": 290,
+      "code": "dns-resolution-failed"
+    },
+    {
+      "id": "phone-navigate",
+      "status": "fail",
+      "elapsedMs": 200,
+      "code": "dns-resolution-failed"
+    },
+    {
+      "id": "public-health",
+      "status": "blocked",
+      "elapsedMs": 0,
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "guest-admin-read-denied",
+      "status": "blocked",
+      "elapsedMs": 0,
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "deployed-revision",
+      "status": "blocked",
+      "elapsedMs": 6,
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "initial-shared-world",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "two-guests",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-movement",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-independent-aim",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-fire",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "phone-drive-without-fire",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "phone-touch-combination",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "duel-death-respawn",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-reconnect",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-reconnect-post-control",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-frame-pacing",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "phone-frame-pacing",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "visual-fun-accessibility",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-journey",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "progress-persistence",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-recovery",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "admin-authorization",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    }
+  ],
+  "browser": "150.0.7871.100"
+}

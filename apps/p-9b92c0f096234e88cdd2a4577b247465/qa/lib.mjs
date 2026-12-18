@@ -77,12 +77,18 @@ export function world(value) {
   return value;
 }
 
-export function linked(a, b) {
-  return a?.connected && b?.connected && a.world === b.world && a.self && b.self && a.self !== b.self &&
-    actor(a, a.self)?.alive && actor(b, b.self)?.alive && actor(a, b.self)?.alive && actor(b, a.self)?.alive;
+export function mutuallyPresent(a, b) {
+  return Boolean(a?.connected && b?.connected && a.world === b.world && a.self && b.self && a.self !== b.self &&
+    actor(a, a.self) && actor(b, b.self) && actor(a, b.self) && actor(b, a.self));
 }
 
-export async function touch(page, exercise) {
+export function linked(a, b) {
+  return mutuallyPresent(a, b) && actor(a, a.self).alive && actor(b, b.self).alive &&
+    actor(a, b.self).alive && actor(b, a.self).alive;
+}
+
+export async function touch(page, exercise, { minContacts = 2 } = {}) {
+  check(minContacts === 1 || minContacts === 2, 'invalid-touch-contact-minimum');
   const session = await page.context().newCDPSession(page);
   let movedTogether = false;
   try {
@@ -92,9 +98,9 @@ export async function touch(page, exercise) {
         points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isInteger(p.id)) &&
         new Set(points.map((p) => p.id)).size === points.length, 'invalid-touch-input');
       await session.send('Input.dispatchTouchEvent', { type, touchPoints: points });
-      if (type === 'touchMove' && points.length >= 2) movedTogether = true;
+      if (type === 'touchMove' && points.length >= minContacts) movedTogether = true;
     });
-    check(movedTogether, 'multi-touch-overlap-not-exercised');
+    check(movedTogether, minContacts === 2 ? 'multi-touch-overlap-not-exercised' : 'touch-movement-not-exercised');
   } finally {
     await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }).catch(() => {});
     await session.detach().catch(() => {});
@@ -109,7 +115,7 @@ export function frameStats(stamps) {
   return { intervals: intervals.length, p50Ms: p(0.5), p95Ms: p(0.95), worstMs: p(1), over50Ms: intervals.filter((x) => x > 50).length };
 }
 
-export async function frameSample(page) {
+export async function frameSample(page, { allowShort = false } = {}) {
   await page.bringToFront();
   const stamps = await page.evaluate(() => new Promise((resolve) => {
     const stamps = [];
@@ -123,6 +129,11 @@ export async function frameSample(page) {
     };
     raf = requestAnimationFrame(tick);
   }));
-  check(stamps.at(-1) - stamps[0] >= 2_000, 'frame-sample-window-short');
+  const span = stamps.at(-1) - stamps[0];
+  if (allowShort && (!(span >= 2_000) || stamps.length < 3)) {
+    return { intervals: Math.max(stamps.length - 1, 0), spanMs: Number.isFinite(span) ? Math.round(span) : 0,
+      code: stamps.length < 3 ? 'insufficient-frame-samples' : 'frame-sample-window-short' };
+  }
+  check(span >= 2_000, 'frame-sample-window-short');
   return frameStats(stamps);
 }

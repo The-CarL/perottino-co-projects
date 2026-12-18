@@ -121,6 +121,18 @@ async function touchMovement(page, send) {
   await send('touchEnd', []);
 }
 
+async function touchDrive(page, send) {
+  await page.bringToFront();
+  const pose = await liveSelf(page);
+  const drive = centerOf(await boxOf(page, '#drive-pad'));
+  const vector = safeDrive(page, pose);
+  await send('touchStart', [{ id: 1, ...drive }]);
+  await sleep(65);
+  await send('touchMove', [{ id: 1, x: drive.x + vector.x * 33, y: drive.y + vector.y * 33 }]);
+  await sleep(670);
+  await send('touchEnd', []);
+}
+
 function clearDuelLane(map, start, target) {
   const d = distance(start, target);
   return d >= 100 && d <= 245 && clearLine(map, start, target, 12);
@@ -284,6 +296,7 @@ export default {
     await page.mouse.down();
     try { await sleep(760); } finally { await page.mouse.up(); }
   },
+  driveTouch: touchDrive,
   driveAimFireTouch: touchMovement,
   duel,
   botEncounter,

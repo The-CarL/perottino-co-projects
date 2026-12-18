@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { check, distance, frameStats, linked, need, recorder, safeError, touch, turn, until, world } from '../lib.mjs';
+import { check, distance, frameSample, frameStats, linked, mutuallyPresent, need, recorder, safeError, touch, turn, until, world } from '../lib.mjs';
 
 const tank = (id) => ({ id, x: 0, y: 0, aim: 0, hp: 100, alive: true, shots: 0, life: 0, frags: 0 });
 const state = (self, actors = [tank('d'), tank('p')]) => ({ world: 'arena', tick: 3, connected: true, self, actors });
@@ -12,6 +12,15 @@ test('two independent guests need common arena, distinct actors, bilateral visib
   assert.ok(!linked(state('d'), { ...state('p'), world: 'isolated' }));
   assert.ok(!linked(state('d'), { ...state('p'), connected: false }));
   assert.ok(!linked(state(null), state('p')));
+});
+
+test('connection presence is distinct from playable spawn during bot pressure', () => {
+  const down = { ...tank('p'), alive: false, hp: 0 };
+  const a = world(state('d', [tank('d'), down]));
+  const b = world(state('p', [tank('d'), down]));
+  assert.equal(mutuallyPresent(a, b), true);
+  assert.equal(linked(a, b), false);
+  assert.equal(mutuallyPresent(a, { ...b, actors: [down] }), false);
 });
 
 test('observer shape rejects duplicated actors, non-finite coordinates, and invented negative counts', () => {
@@ -49,6 +58,15 @@ test('frame stats expose tail/hitches and reject insufficient samples', () => {
   assert.throws(() => frameStats([0, 16]), /insufficient-frame-samples/);
 });
 
+test('short diagnostic frame samples keep the raw interval count but do not compute percentiles', async () => {
+  const mockPage = (stamps) => ({ bringToFront: async () => {}, evaluate: async () => stamps });
+  await assert.rejects(frameSample(mockPage([0, 600, 1000])), /frame-sample-window-short/);
+  assert.deepEqual(await frameSample(mockPage([0, 2400]), { allowShort: true }),
+    { intervals: 1, spanMs: 2400, code: 'insufficient-frame-samples' });
+  assert.deepEqual(await frameSample(mockPage([0, 600, 1000]), { allowShort: true }),
+    { intervals: 2, spanMs: 1000, code: 'frame-sample-window-short' });
+});
+
 test('touch requires overlapping movement; finally releases even on failure', async () => {
   const seen = [];
   const page = { context: () => ({ newCDPSession: async () => ({
@@ -63,4 +81,7 @@ test('touch requires overlapping movement; finally releases even on failure', as
     await send('touchEnd', []);
   });
   assert.deepEqual(seen.slice(-5), ['touchStart', 'touchMove', 'touchEnd', 'touchCancel', 'detach']);
+  await assert.rejects(touch(page, (send) => send('touchStart', [a]), { minContacts: 1 }), /touch-movement-not-exercised/);
+  await touch(page, (send) => send('touchMove', [a]), { minContacts: 1 });
+  assert.deepEqual(seen.slice(-3), ['touchMove', 'touchCancel', 'detach']);
 });

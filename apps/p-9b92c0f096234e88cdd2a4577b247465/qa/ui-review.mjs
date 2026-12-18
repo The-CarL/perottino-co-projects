@@ -1,25 +1,34 @@
 // Reproducible inspection of the rendered guest HUD and keyboard traversal.
 import { createRequire } from 'node:module';
 import { parseArgs } from 'node:util';
+import { isIPv4 } from 'node:net';
 import { check, frameSample, safeError } from './lib.mjs';
 import wire from './wire.mjs';
 
 const live = 'https://game.apps.co.carloperottino.com';
 const { values } = parseArgs({ options: { origin: { type: 'string', default: live }, 'expect-sha': { type: 'string' },
-  'compare-pacing': { type: 'boolean' } } });
+  'compare-pacing': { type: 'boolean' }, 'stage-ip': { type: 'string' } } });
 const origin = new URL(values.origin);
+const loopback = origin.hostname === '127.0.0.1';
+const sample = (page) => frameSample(page, { allowShort: true });
 const validate = () => {
   check(origin.href === `${origin.origin}/` && (origin.origin === live ||
-    origin.protocol === 'http:' && origin.hostname === '127.0.0.1'), 'review-origin-not-allowed');
+    origin.protocol === 'http:' && loopback), 'review-origin-not-allowed');
   check(/^[a-f0-9]{40}$/.test(values['expect-sha']), 'full-expected-sha-required');
-  check(!values['compare-pacing'] || origin.hostname === '127.0.0.1', 'motion-sample-loopback-only');
+  check(!values['stage-ip'] || origin.origin === live && isIPv4(values['stage-ip']), 'stage-map-requires-canonical-tls');
 };
 
 async function load(page) {
+  const started = performance.now();
   const response = await page.goto(origin.href, { waitUntil: 'domcontentloaded', timeout: 24_000 });
   check(response?.ok() && new URL(page.url()).origin === origin.origin, 'review-navigation-failed');
-  check(await wire.revision(page) === values['expect-sha'], 'public-revision-mismatch');
-  await page.locator('#connection[data-state=live]').waitFor({ timeout: 20_000 });
+  const byMs = () => Math.round(performance.now() - started);
+  const domReadyByMs = byMs();
+  const [liveHudByMs] = await Promise.all([
+    page.locator('#connection[data-state=live]').waitFor({ timeout: 20_000 }).then(byMs),
+    wire.revision(page).then((revision) => check(revision === values['expect-sha'], 'public-revision-mismatch')),
+  ]);
+  return { domReadyByMs, liveHudByMs };
 }
 
 async function testKeyboard(page) {
@@ -68,36 +77,40 @@ async function main() {
   validate();
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.QA_PLAYWRIGHT_MODULE ?? 'playwright-core');
-  const browser = await chromium.launch({ executablePath: process.env.QA_CHROMIUM });
+  const args = values['stage-ip'] ? [`--host-resolver-rules=MAP ${origin.hostname} ${values['stage-ip']}`] : [];
+  const browser = await chromium.launch({ executablePath: process.env.QA_CHROMIUM, args });
   try {
     const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-    const pacing = values['compare-pacing'] ? { blank: await frameSample(desktop) } : null;
-    await load(desktop);
+    const pacing = values['compare-pacing'] ? { blank: await sample(desktop) } : null;
+    const desktopTiming = await load(desktop);
     if (pacing) {
       pacing.renderer = await desktop.evaluate(() => {
         const r = document.querySelector('#arena')?.dataset.renderer;
         return ['webgl2', 'canvas3d', 'canvas2d'].includes(r) ? r : 'unknown';
       });
-      pacing.idle = await frameSample(desktop);
-      const sample = frameSample(desktop);
+      pacing.idle = await sample(desktop);
       await desktop.keyboard.down('KeyD');
       try {
-        await desktop.keyboard.down('KeyF');
-        try { pacing.driveAndFire = await sample; } finally { await desktop.keyboard.up('KeyF'); }
+        if (loopback) {
+          await desktop.keyboard.down('KeyF');
+          try { pacing.driveAndFire = await sample(desktop); } finally { await desktop.keyboard.up('KeyF'); }
+        } else pacing.driveOnly = await sample(desktop);
       } finally { await desktop.keyboard.up('KeyD'); }
     }
     const keyboard = await testKeyboard(desktop);
     await desktop.context().close();
     const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true,
       isMobile: true, deviceScaleFactor: 3, reducedMotion: 'reduce' });
-    await load(phone);
+    const phoneTiming = await load(phone);
     const portrait = await geometry(phone);
     await phone.setViewportSize({ width: 844, height: 390 });
     const landscape = await geometry(phone);
     await phone.setViewportSize({ width: 320, height: 568 });
     const compactPortrait = await geometry(phone);
     console.log(JSON.stringify({ time: new Date().toISOString(), origin: origin.origin, verifiedRevision: values['expect-sha'],
-      browser: browser.version(), keyboard, portrait, landscape, compactPortrait, ...(pacing ? { pacing } : {}) }, null, 2));
+      ...(values['stage-ip'] ? { browserDnsOverriddenForTlsStage: true } : {}),
+      browser: browser.version(), desktopTiming, phoneTiming, keyboard, portrait, landscape, compactPortrait,
+      ...(pacing ? { pacing } : {}) }, null, 2));
     if (keyboard.affectedByTabInterception || !keyboard.forwardTargetsReachable || !keyboard.scoreboardShortcutOpens ||
         !keyboard.focusReturned || !keyboard.traversalResumed) process.exitCode = 1;
   } finally { await browser.close(); }

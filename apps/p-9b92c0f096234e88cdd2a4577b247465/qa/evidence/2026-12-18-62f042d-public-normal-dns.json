@@ -1,0 +1,201 @@
+{
+  "schema": 1,
+  "time": "2026-12-18T18:01:42.864Z",
+  "mode": "live",
+  "origin": "https://game.apps.co.carloperottino.com",
+  "expectedRevision": "62f042d2ee83931ca7efb61468bd80593ee6ebb8",
+  "steps": [
+    {
+      "id": "load-adapter",
+      "status": "pass",
+      "elapsedMs": 103
+    },
+    {
+      "id": "desktop-navigate",
+      "status": "pass",
+      "elapsedMs": 5091,
+      "metrics": {
+        "status": 200,
+        "viewportWidth": 1440,
+        "viewportHeight": 900,
+        "dpr": 1,
+        "touchPoints": 0
+      }
+    },
+    {
+      "id": "phone-navigate",
+      "status": "pass",
+      "elapsedMs": 5992,
+      "metrics": {
+        "status": 200,
+        "viewportWidth": 390,
+        "viewportHeight": 844,
+        "dpr": 3,
+        "touchPoints": 1
+      }
+    },
+    {
+      "id": "public-health",
+      "status": "pass",
+      "elapsedMs": 4503,
+      "metrics": {
+        "status": 200
+      }
+    },
+    {
+      "id": "guest-admin-read-denied",
+      "status": "pass",
+      "elapsedMs": 791,
+      "metrics": {
+        "status": 401
+      }
+    },
+    {
+      "id": "deployed-revision",
+      "status": "pass",
+      "elapsedMs": 1109
+    },
+    {
+      "id": "initial-shared-world",
+      "status": "pass",
+      "elapsedMs": 1898,
+      "metrics": {
+        "desktopMsSinceNavigationStart": 14692,
+        "phoneMsSinceNavigationStart": 14393,
+        "desktopSurface": {
+          "renderedWebGL2": false,
+          "renderedProjected3D": true,
+          "canvasWidth": 1062,
+          "canvasHeight": 558,
+          "compressedSnapshotsSeen": true
+        },
+        "phoneSurface": {
+          "renderedWebGL2": false,
+          "renderedProjected3D": true,
+          "canvasWidth": 364,
+          "canvasHeight": 454,
+          "compressedSnapshotsSeen": true
+        }
+      }
+    },
+    {
+      "id": "two-guests",
+      "status": "pass",
+      "elapsedMs": 1600
+    },
+    {
+      "id": "desktop-movement",
+      "status": "blocked",
+      "elapsedMs": 2497,
+      "code": "life-ended-during-movement-observation"
+    },
+    {
+      "id": "desktop-independent-aim",
+      "status": "pass",
+      "elapsedMs": 5104,
+      "metrics": {
+        "idleAimChangeRad": 3,
+        "idleDrift": 0,
+        "combinedAimChangeRad": 1.98,
+        "combinedWorldUnitsMoved": 222
+      }
+    },
+    {
+      "id": "desktop-fire",
+      "status": "blocked",
+      "elapsedMs": 0,
+      "code": "public-fire-needs-quiet-arena"
+    },
+    {
+      "id": "phone-drive-without-fire",
+      "status": "blocked",
+      "elapsedMs": 5497,
+      "code": "life-ended-during-movement-observation"
+    },
+    {
+      "id": "phone-touch-combination",
+      "status": "blocked",
+      "elapsedMs": 1,
+      "code": "public-fire-needs-quiet-arena"
+    },
+    {
+      "id": "duel-death-respawn",
+      "status": "fail",
+      "elapsedMs": 1,
+      "code": "duel-actor-not-in-live-state"
+    },
+    {
+      "id": "desktop-reconnect",
+      "status": "fail",
+      "elapsedMs": 42503,
+      "code": "reconnected-movement-not-seen"
+    },
+    {
+      "id": "desktop-frame-pacing",
+      "status": "pass",
+      "elapsedMs": 3093,
+      "metrics": {
+        "intervals": 4,
+        "p50Ms": 500,
+        "p95Ms": 783.3,
+        "worstMs": 783.3,
+        "over50Ms": 4
+      }
+    },
+    {
+      "id": "phone-frame-pacing",
+      "status": "pass",
+      "elapsedMs": 2597,
+      "metrics": {
+        "intervals": 6,
+        "p50Ms": 300,
+        "p95Ms": 583.3,
+        "worstMs": 583.3,
+        "over50Ms": 6
+      }
+    },
+    {
+      "id": "desktop-uncaught-browser-errors",
+      "status": "pass",
+      "elapsedMs": 0,
+      "metrics": {
+        "count": 0
+      }
+    },
+    {
+      "id": "phone-uncaught-browser-errors",
+      "status": "pass",
+      "elapsedMs": 0,
+      "metrics": {
+        "count": 0
+      }
+    },
+    {
+      "id": "visual-fun-accessibility",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-journey",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "progress-persistence",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-recovery",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "admin-authorization",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    }
+  ],
+  "browser": "150.0.7871.100",
+  "verifiedRevision": "62f042d2ee83931ca7efb61468bd80593ee6ebb8"
+}

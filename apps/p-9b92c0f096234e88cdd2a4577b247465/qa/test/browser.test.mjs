@@ -117,6 +117,8 @@ test('loopback fixture: one browser loses its socket, visibly retries and plays 
   assert.equal(steps['desktop-reconnect'].status, 'pass', steps['desktop-reconnect'].code);
   assert.equal(steps['desktop-reconnect'].metrics.visibleDisconnectChecked, true);
   assert.equal(steps['desktop-reconnect'].metrics.sameGuestActor, false);
+  assert.equal(steps['desktop-reconnect-post-control'].status, 'pass', steps['desktop-reconnect-post-control'].code);
+  assert.equal(steps['desktop-reconnect-post-control'].metrics.worldUnitsMoved, 8);
   assert.equal(steps['duel-death-respawn'].status, 'blocked');
   assert.equal(code, 2);
 });
