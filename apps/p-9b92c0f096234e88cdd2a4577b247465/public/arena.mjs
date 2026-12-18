@@ -220,7 +220,7 @@ function setMode(newMode){if(mode===newMode)return;mode=newMode;shell.dataset.in
 window.addEventListener('keydown',e=>{
   if(e.ctrlKey||e.metaKey||e.altKey||e.isComposing)return;
   if(e.code==='KeyM'&&!e.repeat&&!interactive(e)){toggleSound();return;}
-  if(e.code==='Tab'&&!e.shiftKey&&!e.repeat&&e.target===canvas){e.preventDefault();toggleScore();return;}
+  if(e.code==='KeyB'&&!e.repeat&&(dialogOpen(ui['score-panel'])||(!paused()&&!interactive(e)))){e.preventDefault();toggleScore();return;}
   if(e.code==='Escape'||paused()||interactive(e))return;
   if(!movementCodes.has(e.code)&&!shotKeys.has(e.code))return;
   e.preventDefault();setMode('desktop');sound.unlock();
@@ -351,8 +351,9 @@ function worldTags(tanks,now){
 }
 function frame(now){
   requestAnimationFrame(frame);if(document.hidden)return;
-  if(!live.last&&['linking','sync'].includes(netState)&&now-launchAt<2600)return;
-  if(!live.last&&!world&&netState==='relink'&&now-launchAt<2600)return;
+  // The launch card covers negotiation; don't bake an entire temporary map
+  // just before the authoritative terrain arrives on a slow browser.
+  if(!live.last&&['linking','sync','relink'].includes(netState)&&now-launchAt<12000)return;
   if(now-lastRender<(view.info.software?29:14))return;
   lastRender=now;
   const sample=live.sample(now,ident,world),me=sample.tanks.find(p=>p.id===ident);
@@ -364,7 +365,7 @@ function frame(now){
 }
 setMode(touchMode.matches?'touch':'desktop');
 if(!canvas.hasAttribute('tabindex'))canvas.tabIndex=0;
-canvas.setAttribute('aria-label','Cinder Relay battle view. Move with WASD or arrow keys, aim with the pointer, fire with click, F or Space. Open the scoreboard with Tab.');
+canvas.setAttribute('aria-label','Cinder Relay battle view. Move with WASD or arrow keys, aim with the pointer, fire with click, F or Space. Open the scoreboard with B.');
 // Reserve at most 650ms to establish the same-origin guest cookie. An identity
 // outage must never keep a guest out of the arena or make them sign in to play.
 (async()=>{
