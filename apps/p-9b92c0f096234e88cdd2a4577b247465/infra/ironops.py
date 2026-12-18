@@ -890,8 +890,10 @@ class Project:
         browser = self.browser_evidence(evidence, revision, public=True)
         if self.s.get('runtime_dependencies_verified', {}).get('revision') != revision['arn']:
             raise RuntimeError('No task-role secret/table read evidence for this production revision')
-        self.smoke(revision, public=True)
         history = self.s.get('public_history', [])
+        if not history and browser.get('rejoinedAfterTaskReplacement') is not True:
+            raise RuntimeError('First public acceptance requires browser rejoin proof from a same-revision replacement drill')
+        self.smoke(revision, public=True)
         if not history or history[-1]['revision']['arn'] != revision['arn']:
             history = (history + [{'revision': revision, 'at': self.now, 'browser_at': browser['at']}])[-10:]
         self.save(public_history=history)
