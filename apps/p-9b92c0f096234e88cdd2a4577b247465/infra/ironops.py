@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""Project-only AWS provision/release utility. Run once at a time from the worker."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+import time
+
+PRODUCT = 'p-9b92c0f096234e88cdd2a4577b247465'
+HOST = 'game.apps.co.carloperottino.com'
+ORIGIN = 'https://' + HOST
+SUFFIX = 'ironmer'
+REGION = 'us-east-1'
+VPC_CIDR = '10.107.0.0/24'
+PORT = 8080
+
+
+def env(s):
+    return os.environ['PEROTTINO_PROJECT_' + s]
+
+
+class AwsError(RuntimeError):
+    pass
+
+
+def cli(service, action, *args, data=None):
+    cmd = ['aws', '--region', REGION, '--output', 'json', service, action, *args]
+    temp = None
+    if data is not None:
+        # Use protected stdin-backed file rather than process arguments. No secrets in this input.
+        import tempfile
+        temp = tempfile.TemporaryFile(mode='w+')
+        json.dump(data, temp)
+        temp.flush()
+        temp.seek(0)
+        cmd += ['--cli-input-json', f'file:///proc/self/fd/{temp.fileno()}']
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                           pass_fds=() if temp is None else (temp.fileno(),))
+    finally:
+        if temp is not None:
+            temp.close()
+    if p.returncode:
+        msg = p.stderr.strip()
+        raise AwsError(f'{service}:{action} ({REGION}): {msg}')
+    return json.loads(p.stdout) if p.stdout.strip() else {}
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    fd = os.open(tmp, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(value, f, indent=2, sort_keys=True)
+        f.write('\n')
+    os.replace(tmp, path)
+
+
+def tagmap(tags):
+    if isinstance(tags, dict):
+        return tags
+    return {t.get('Key', t.get('key')): t.get('Value', t.get('value')) for t in tags}
+
+
+class Project:
+    def __init__(self, state_path):
+        self.p = state_path
+        self.s = json.loads(self.p.read_text()) if self.p.exists() else {}
+        self.lock = threading.Lock()
+        self.id = cli('sts', 'get-caller-identity')
+        self.account = self.id['Account']
+        self.name = env('AWS_PREFIX') + SUFFIX
+        self.balancer = env('BALANCER_PREFIX') + 'iron-meridian'
+        self.base = json.loads(env('AWS_TAGS'))
+        self.owner = self.base | {'perottino:application': 'iron-meridian', 'iron-meridian:product': PRODUCT}
+        self.log = '/ecs/' + self.name
+        self.registry = f'{self.account}.dkr.ecr.{REGION}.amazonaws.com'
+        self.repo = self.registry + '/' + self.name
+        self.sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=Path(__file__).parent, text=True).strip()
+        assert re.fullmatch('[0-9a-f]{40}', self.sha)
+        self.now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        if env('DOMAIN') != HOST.split('.', 1)[1]:
+            raise RuntimeError('Wrong delegated application domain')
+        if self.s and any(self.s.get(k) != v for k, v in self.identity().items()):
+            raise RuntimeError('Inventory does not belong to this account/project/region')
+
+    def identity(self):
+        return dict(account=self.account, region=REGION, name=self.name,
+                    product=PRODUCT, host=HOST, balancer_name=self.balancer)
+
+    def tags(self, sha=None, **extra):
+        return self.owner | {'iron-meridian:commit': sha or self.sha, 'iron-meridian:created': self.now} | extra
+
+    def array(self, sha=None, lower=False, **extra):
+        key, value = ('key', 'value') if lower else ('Key', 'Value')
+        return [{key: k, value: v} for k, v in self.tags(sha, **extra).items()]
+
+    def ec2tags(self, typ, label=None):
+        return [{'ResourceType': typ, 'Tags': self.array(Name=self.name + (('-' + label) if label else ''))}]
+
+    def save(self, **kw):
+        with self.lock:
+            self.s.update(self.identity() | kw)
+            write(self.p, self.s)
+        for k, v in kw.items():
+            if isinstance(v, (str, int)):
+                print(f'{k}: {v}', flush=True)
+
+    def own(self, tags, label):
+        tags = tagmap(tags)
+        if any(tags.get(k) != v for k, v in self.owner.items()):
+            raise RuntimeError(f'Ownership tags do not match: {label}; no mutation')
+
+    def ec2_owned(self, collection, id_key, value):
+        group = cli('ec2', 'describe-' + collection, '--filters', 'Name=' + id_key + ',Values=' + value)[collection.title().replace('-', '')]
+        if len(group) != 1:
+            raise RuntimeError(f'Expected one owned {collection}: {value}')
+        self.own(group[0].get('Tags', []), value)
+        return group[0]
+
+    def existing_named(self, collection, name):
+        return cli('ec2', 'describe-' + collection, '--filters', 'Name=tag:Name,Values=' + name)[collection.title().replace('-', '')]
+
+    def network(self):
+        if 'vpc' not in self.s:
+            if self.existing_named('vpcs', self.name):
+                raise RuntimeError('VPC name exists without this inventory; do not adopt')
+            result = cli('ec2', 'create-vpc', data={'CidrBlock': VPC_CIDR, 'TagSpecifications': self.ec2tags('vpc')})
+            self.save(vpc=result['Vpc']['VpcId'])
+        vpc = self.s['vpc']
+        v = cli('ec2', 'describe-vpcs', '--vpc-ids', vpc)['Vpcs'][0]
+        self.own(v.get('Tags', []), vpc)
+        if v['CidrBlock'] != VPC_CIDR or v['IsDefault']:
+            raise RuntimeError('Unexpected VPC CIDR/default configuration')
+        cli('ec2', 'wait', 'vpc-available', '--vpc-ids', vpc)
+        def subnet(i, az, cidr):
+            key = f'subnet_{i}'
+            if key not in self.s:
+                label = f'public-{i}'
+                if self.existing_named('subnets', self.name + '-' + label):
+                    raise RuntimeError(f'Subnet {label} exists without inventory')
+                result = cli('ec2', 'create-subnet', data={'VpcId': vpc, 'AvailabilityZone': az, 'CidrBlock': cidr,
+                                                              'TagSpecifications': self.ec2tags('subnet', label)})
+                self.save(**{key: result['Subnet']['SubnetId']})
+            x = cli('ec2', 'describe-subnets', '--subnet-ids', self.s[key])['Subnets'][0]
+            self.own(x.get('Tags', []), self.s[key])
+            if x['VpcId'] != vpc or x['CidrBlock'] != cidr or x['AvailabilityZone'] != az:
+                raise RuntimeError('Subnet placement differs from inventory design')
+        def gateway():
+            if 'igw' not in self.s:
+                if self.existing_named('internet-gateways', self.name + '-public'):
+                    raise RuntimeError('Gateway name exists without inventory')
+                x = cli('ec2', 'create-internet-gateway', data={'TagSpecifications': self.ec2tags('internet-gateway', 'public')})
+                self.save(igw=x['InternetGateway']['InternetGatewayId'])
+            igw = self.s['igw']
+            x = cli('ec2', 'describe-internet-gateways', '--internet-gateway-ids', igw)['InternetGateways'][0]
+            self.own(x.get('Tags', []), igw)
+            if any(a['VpcId'] != vpc for a in x['Attachments']):
+                raise RuntimeError('Gateway is attached to an unrelated VPC')
+            if not x['Attachments']:
+                cli('ec2', 'attach-internet-gateway', '--internet-gateway-id', igw, '--vpc-id', vpc)
+        def routes():
+            if 'rt' not in self.s:
+                if self.existing_named('route-tables', self.name + '-public'):
+                    raise RuntimeError('Route table name exists without inventory')
+                x = cli('ec2', 'create-route-table', data={'VpcId': vpc, 'TagSpecifications': self.ec2tags('route-table', 'public')})
+                self.save(rt=x['RouteTable']['RouteTableId'])
+        def sg(key, label):
+            name = self.name + '-' + label
+            if key not in self.s:
+                if self.existing_named('security-groups', name):
+                    raise RuntimeError(f'Security group {name} exists without inventory')
+                x = cli('ec2', 'create-security-group', data={'VpcId': vpc, 'GroupName': name,
+                    'Description': 'Iron Meridian ' + label, 'TagSpecifications': self.ec2tags('security-group', label)})
+                self.save(**{key: x['GroupId']})
+            x = cli('ec2', 'describe-security-groups', '--group-ids', self.s[key])['SecurityGroups'][0]
+            self.own(x.get('Tags', []), self.s[key])
+            if x['VpcId'] != vpc:
+                raise RuntimeError(f'Security group outside VPC: {key}')
+        with ThreadPoolExecutor() as pool:
+            futures = [pool.submit(fn, *args) for fn, args in [
+                (subnet, (1, 'us-east-1a', '10.107.0.0/26')),
+                (subnet, (2, 'us-east-1b', '10.107.0.64/26')),
+                (gateway, ()), (routes, ()), (sg, ('alb_sg', 'alb')), (sg, ('task_sg', 'task'))]]
+            for f in futures:
+                f.result()
+        rt = self.s['rt']
+        x = cli('ec2', 'describe-route-tables', '--route-table-ids', rt)['RouteTables'][0]
+        self.own(x.get('Tags', []), rt)
+        if x['VpcId'] != vpc or any(a.get('Main') or a.get('SubnetId') not in (self.s['subnet_1'], self.s['subnet_2']) for a in x['Associations']):
+            raise RuntimeError('Route table placement or associations changed')
+        default = [r for r in x['Routes'] if r.get('DestinationCidrBlock') == '0.0.0.0/0']
+        if default and default[0].get('GatewayId') != self.s['igw']:
+            raise RuntimeError('Unexpected default route')
+        if not default:
+            cli('ec2', 'create-route', '--route-table-id', rt, '--destination-cidr-block', '0.0.0.0/0', '--gateway-id', self.s['igw'])
+        for subnet_id in (self.s['subnet_1'], self.s['subnet_2']):
+            if subnet_id not in [a.get('SubnetId') for a in x['Associations']]:
+                other = cli('ec2', 'describe-route-tables', '--filters', 'Name=association.subnet-id,Values=' + subnet_id)['RouteTables']
+                if other:
+                    raise RuntimeError('Public subnet already has a different explicit route table')
+                cli('ec2', 'associate-route-table', '--route-table-id', rt, '--subnet-id', subnet_id)
+        self.security_rules()
+
+    def security_rules(self):
+        alb, task = self.s['alb_sg'], self.s['task_sg']
+        def spec(port, *, ip=None, sg=None):
+            return {'IpProtocol': 'tcp', 'FromPort': port, 'ToPort': port} | (
+                {'IpRanges': [{'CidrIp': ip}]} if ip else {'UserIdGroupPairs': [{'GroupId': sg}]})
+        def reconcile(group, direction, expect, cidr, source, port):
+            x = cli('ec2', 'describe-security-group-rules', '--filters', 'Name=group-id,Values=' + group)['SecurityGroupRules']
+            rules = [r for r in x if r['IsEgress'] == (direction == 'egress')]
+            matches = [r for r in rules if r['IpProtocol'] == 'tcp' and r.get('FromPort') == r.get('ToPort') == port
+                       and r.get('CidrIpv4') == cidr and r.get('ReferencedGroupInfo', {}).get('GroupId') == source]
+            extras = [r for r in rules if r not in matches]
+            for r in extras:
+                if not (direction == 'egress' and r['IpProtocol'] == '-1' and r.get('CidrIpv4') == '0.0.0.0/0' and not r.get('Tags')):
+                    raise RuntimeError(f'Unexpected rule {r["SecurityGroupRuleId"]} on {group}; refusing changes')
+            if matches:
+                self.own(matches[0].get('Tags', []), matches[0]['SecurityGroupRuleId'])
+            else:
+                cli('ec2', 'authorize-security-group-' + direction, data={
+                    'GroupId': group, 'IpPermissions': [expect], 'TagSpecifications': self.ec2tags('security-group-rule', direction)})
+            for r in extras:
+                cli('ec2', 'revoke-security-group-' + direction, '--group-id', group, '--security-group-rule-ids', r['SecurityGroupRuleId'])
+        with ThreadPoolExecutor() as pool:
+            fs = [pool.submit(reconcile, *args) for args in [
+                (alb, 'ingress', spec(443, ip='0.0.0.0/0'), '0.0.0.0/0', None, 443),
+                (alb, 'egress', spec(PORT, sg=task), None, task, PORT),
+                (task, 'ingress', spec(PORT, sg=alb), None, alb, PORT),
+                (task, 'egress', spec(443, ip='0.0.0.0/0'), '0.0.0.0/0', None, 443)]]
+            for f in fs:
+                f.result()
+
+    def foundation(self):
+        def registry():
+            try:
+                result = cli('ecr', 'describe-repositories', '--repository-names', self.name)['repositories'][0]
+            except AwsError as e:
+                if 'RepositoryNotFoundException' not in str(e):
+                    raise
+                result = cli('ecr', 'create-repository', data={'repositoryName': self.name,
+                    'tags': self.array(lower=True), 'imageTagMutability': 'IMMUTABLE',
+                    'imageScanningConfiguration': {'scanOnPush': True},
+                    'encryptionConfiguration': {'encryptionType': 'AES256'}})['repository']
+                self.save(ecr=result['repositoryArn'])
+            if result['repositoryArn'] != self.s.get('ecr'):
+                raise RuntimeError('Repository without matching inventory')
+            self.own(cli('ecr', 'list-tags-for-resource', '--resource-arn', self.s['ecr'])['tags'], 'ECR')
+            if result['imageTagMutability'] != 'IMMUTABLE':
+                raise RuntimeError('ECR tags must be immutable')
+        def cluster():
+            clusters = cli('ecs', 'describe-clusters', '--clusters', self.name, '--include', 'TAGS')['clusters']
+            if not clusters or clusters[0]['status'] == 'INACTIVE':
+                result = cli('ecs', 'create-cluster', data={'clusterName': self.name, 'tags': self.array(lower=True)})['cluster']
+                self.save(cluster=result['clusterArn'])
+            else:
+                result = clusters[0]
+            if result['clusterArn'] != self.s.get('cluster'):
+                raise RuntimeError('Cluster without matching inventory')
+            self.own(result['tags'], 'ECS cluster')
+        def logs():
+            groups = cli('logs', 'describe-log-groups', '--log-group-name-prefix', self.log)['logGroups']
+            matches = [g for g in groups if g['logGroupName'] == self.log]
+            if not matches:
+                cli('logs', 'create-log-group', data={'logGroupName': self.log, 'tags': self.tags()})
+                self.save(log_group=self.log)
+            if self.s.get('log_group') != self.log:
+                raise RuntimeError('Log group without matching inventory')
+            self.own(cli('logs', 'list-tags-log-group', '--log-group-name', self.log)['tags'], 'logs')
+            cli('logs', 'put-retention-policy', '--log-group-name', self.log, '--retention-in-days', '14')
+        with ThreadPoolExecutor() as pool:
+            fs = [pool.submit(fn) for fn in (registry, cluster, logs, self.network)]
+            for f in fs:
+                f.result()
+
+    def elb_owned(self, arn):
+        self.own(cli('elbv2', 'describe-tags', '--resource-arns', arn)['TagDescriptions'][0]['Tags'], arn)
+
+    def balancers(self):
+        cert_arn = env('CERTIFICATE_ARN')
+        if cert_arn.split(':')[3:5] != [REGION, self.account]:
+            raise RuntimeError('Certificate is not the region/account supplied for this application')
+        cert = cli('acm', 'describe-certificate', '--certificate-arn', cert_arn)['Certificate']
+        if cert['Status'] != 'ISSUED' or not ({HOST, '*.' + env('DOMAIN')} & set(cert['SubjectAlternativeNames'])):
+            raise RuntimeError('Certificate does not cover exact app origin')
+        def alb():
+            try:
+                x = cli('elbv2', 'describe-load-balancers', '--names', self.balancer)['LoadBalancers'][0]
+            except AwsError as e:
+                if 'LoadBalancerNotFound' not in str(e):
+                    raise
+                x = cli('elbv2', 'create-load-balancer', data={
+                    'Name': self.balancer, 'Subnets': [self.s['subnet_1'], self.s['subnet_2']],
+                    'SecurityGroups': [self.s['alb_sg']], 'Scheme': 'internet-facing',
+                    'IpAddressType': 'ipv4', 'Type': 'application', 'Tags': self.array()})['LoadBalancers'][0]
+                self.save(alb=x['LoadBalancerArn'], alb_dns=x['DNSName'])
+            if x['LoadBalancerArn'] != self.s.get('alb') or x['DNSName'] != self.s.get('alb_dns') or x['VpcId'] != self.s['vpc']:
+                raise RuntimeError('ALB mismatch')
+            self.elb_owned(self.s['alb'])
+            if (set(x['SecurityGroups']) != {self.s['alb_sg']} or
+                {a['SubnetId'] for a in x['AvailabilityZones']} != {self.s['subnet_1'], self.s['subnet_2']}):
+                raise RuntimeError('ALB attachments differ from inventory')
+            cli('elbv2', 'modify-load-balancer-attributes', data={'LoadBalancerArn': self.s['alb'],
+                'Attributes': [{'Key': 'idle_timeout.timeout_seconds', 'Value': '75'},
+                               {'Key': 'routing.http.drop_invalid_header_fields.enabled', 'Value': 'true'}]})
+        def target():
+            try:
+                x = cli('elbv2', 'describe-target-groups', '--names', self.balancer)['TargetGroups'][0]
+            except AwsError as e:
+                if 'TargetGroupNotFound' not in str(e):
+                    raise
+                x = cli('elbv2', 'create-target-group', data={
+                    'Name': self.balancer, 'VpcId': self.s['vpc'], 'Protocol': 'HTTP', 'Port': PORT,
+                    'TargetType': 'ip', 'HealthCheckProtocol': 'HTTP', 'HealthCheckPath': '/healthz',
+                    'HealthCheckIntervalSeconds': 10, 'HealthCheckTimeoutSeconds': 4,
+                    'HealthyThresholdCount': 2, 'UnhealthyThresholdCount': 2, 'Matcher': {'HttpCode': '200'},
+                    'Tags': self.array()})['TargetGroups'][0]
+                self.save(target=x['TargetGroupArn'])
+            if x['TargetGroupArn'] != self.s.get('target') or x['VpcId'] != self.s['vpc'] or x['Port'] != PORT or x['TargetType'] != 'ip':
+                raise RuntimeError('Target group mismatch')
+            self.elb_owned(self.s['target'])
+            if x['LoadBalancerArns'] and x['LoadBalancerArns'] != [self.s.get('alb')]:
+                raise RuntimeError('Target is attached to a different load balancer')
+            cli('elbv2', 'modify-target-group-attributes', data={'TargetGroupArn': self.s['target'],
+                'Attributes': [{'Key': 'deregistration_delay.timeout_seconds', 'Value': '10'}]})
+        with ThreadPoolExecutor() as pool:
+            fs = [pool.submit(fn) for fn in (alb, target)]
+            for f in fs:
+                f.result()
+        listeners = cli('elbv2', 'describe-listeners', '--load-balancer-arn', self.s['alb'])['Listeners']
+        if not listeners:
+            result = cli('elbv2', 'create-listener', data={'LoadBalancerArn': self.s['alb'],
+                'Protocol': 'HTTPS', 'Port': 443, 'Certificates': [{'CertificateArn': cert_arn}],
+                'SslPolicy': 'ELBSecurityPolicy-TLS13-1-2-2021-06',
+                'DefaultActions': [{'Type': 'fixed-response', 'FixedResponseConfig': {
+                    'StatusCode': '404', 'ContentType': 'text/plain', 'MessageBody': 'Not found'}}],
+                'Tags': self.array()})['Listeners'][0]
+            self.save(listener=result['ListenerArn'])
+        else:
+            if len(listeners) != 1:
+                raise RuntimeError('Unexpected extra listener')
+            result = listeners[0]
+        if (result['ListenerArn'] != self.s.get('listener') or result['Protocol'] != 'HTTPS' or result['Port'] != 443
+            or result['DefaultActions'][0]['Type'] != 'fixed-response' or result['Certificates'][0]['CertificateArn'] != cert_arn):
+            raise RuntimeError('Listener mismatch')
+        self.elb_owned(self.s['listener'])
+        rules = cli('elbv2', 'describe-rules', '--listener-arn', self.s['listener'])['Rules']
+        custom = [r for r in rules if not r['IsDefault']]
+        if not custom:
+            result = cli('elbv2', 'create-rule', data={'ListenerArn': self.s['listener'], 'Priority': 10,
+                'Conditions': [{'Field': 'host-header', 'HostHeaderConfig': {'Values': [HOST]}}],
+                'Actions': [{'Type': 'forward', 'TargetGroupArn': self.s['target']}], 'Tags': self.array()})['Rules'][0]
+            self.save(host_rule=result['RuleArn'])
+        elif (len(custom) != 1 or custom[0]['RuleArn'] != self.s.get('host_rule') or
+              custom[0]['Conditions'][0]['Values'] != [HOST] or custom[0]['Actions'][0]['TargetGroupArn'] != self.s['target']):
+            raise RuntimeError('HTTPS host route mismatch')
+        self.elb_owned(self.s['host_rule'])
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--inventory', type=Path, required=True)
+    p.add_argument('operation', choices=['provision'])
+    args = p.parse_args()
+    project = Project(args.inventory)
+    print(f'Caller {project.id["Arn"]}; region {REGION}; resource prefix {project.name}', flush=True)
+    project.foundation()
+    project.balancers()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (AwsError, RuntimeError) as exc:
+        print(exc, file=sys.stderr)
+        raise SystemExit(1) from None
