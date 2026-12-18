@@ -1,0 +1,181 @@
+{
+  "start": "2026-12-18T17:35:36.152Z",
+  "evidence": "guest-only-loopback",
+  "durationMsPerContext": 60000,
+  "revision": "62f042d2ee83931ca7efb61468bd80593ee6ebb8",
+  "browser": "150.0.7871.100",
+  "contexts": [
+    {
+      "layout": "1440x900-desktop",
+      "renderer": "canvas3d",
+      "liveHudReadyMs": 8003,
+      "firstDriveAttemptMs": 1196,
+      "firstDriveConfirmedMs": 1795,
+      "firstInFrameBotTagMs": -2201,
+      "firstShotMs": 1795,
+      "firstHpLossMs": 1595,
+      "firstFragMs": null,
+      "attempts": 33,
+      "stalls": 7,
+      "alternateEscapes": 1,
+      "notice": true,
+      "compressedSnapshots": true,
+      "lives": [
+        {
+          "firstSnapshotMs": 3698,
+          "aliveForMs": 6202,
+          "attemptedInputMs": 5501,
+          "movedMs": 6101,
+          "firedMs": 6101,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 11998,
+          "aliveForMs": 10300,
+          "attemptedInputMs": 403,
+          "movedMs": 1102,
+          "firedMs": 1102,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 24098,
+          "aliveForMs": 7899,
+          "attemptedInputMs": 405,
+          "movedMs": 800,
+          "firedMs": 800,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 33899,
+          "aliveForMs": 6240,
+          "attemptedInputMs": 205,
+          "movedMs": 700,
+          "firedMs": 700,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 42103,
+          "aliveForMs": 6635,
+          "attemptedInputMs": 101,
+          "movedMs": 695,
+          "firedMs": 1995,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 50798,
+          "aliveForMs": 3499,
+          "attemptedInputMs": 1,
+          "movedMs": 500,
+          "firedMs": null,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 56200,
+          "aliveForMs": 3398,
+          "attemptedInputMs": 101,
+          "movedMs": 699,
+          "firedMs": 699,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 61798,
+          "aliveForMs": 5999,
+          "attemptedInputMs": 2,
+          "movedMs": 500,
+          "firedMs": 2700,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": null,
+          "aliveForMs": null,
+          "attemptedInputMs": null,
+          "movedMs": null,
+          "firedMs": null,
+          "downedBeforeLiveSnapshotMs": null
+        }
+      ]
+    },
+    {
+      "layout": "390x844-touch",
+      "renderer": "canvas3d",
+      "liveHudReadyMs": 4192,
+      "firstDriveAttemptMs": 802,
+      "firstDriveConfirmedMs": 996,
+      "firstInFrameBotTagMs": 4402,
+      "firstShotMs": 5797,
+      "firstHpLossMs": 6499,
+      "firstFragMs": 6036,
+      "attempts": 33,
+      "stalls": 5,
+      "alternateEscapes": 1,
+      "notice": true,
+      "compressedSnapshots": true,
+      "lives": [
+        {
+          "firstSnapshotMs": 2390,
+          "aliveForMs": 10701,
+          "attemptedInputMs": 2604,
+          "movedMs": 2798,
+          "firedMs": 7599,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 15090,
+          "aliveForMs": 3299,
+          "attemptedInputMs": 523,
+          "movedMs": 1000,
+          "firedMs": null,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 20410,
+          "aliveForMs": 5679,
+          "attemptedInputMs": 481,
+          "movedMs": 878,
+          "firedMs": 878,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 28290,
+          "aliveForMs": 3202,
+          "attemptedInputMs": 603,
+          "movedMs": 2499,
+          "firedMs": 2499,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 33693,
+          "aliveForMs": 6795,
+          "attemptedInputMs": 202,
+          "movedMs": 1197,
+          "firedMs": null,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 42631,
+          "aliveForMs": 6757,
+          "attemptedInputMs": 360,
+          "movedMs": 557,
+          "firedMs": 557,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 51588,
+          "aliveForMs": 5841,
+          "attemptedInputMs": 404,
+          "movedMs": 1105,
+          "firedMs": 1105,
+          "downedBeforeLiveSnapshotMs": null
+        },
+        {
+          "firstSnapshotMs": 59529,
+          "aliveForMs": null,
+          "attemptedInputMs": 165,
+          "movedMs": 362,
+          "firedMs": null,
+          "downedBeforeLiveSnapshotMs": null
+        }
+      ]
+    }
+  ]
+}

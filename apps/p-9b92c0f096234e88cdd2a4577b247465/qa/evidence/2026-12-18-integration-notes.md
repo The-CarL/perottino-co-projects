@@ -35,3 +35,18 @@ Independent targeting made the core interaction more promising than a simple ste
 ## Accessibility and pacing fix retest
 
 The [independent exact-candidate UI retest](2026-12-18-62f042d-ui-review.json) on `62f042d2ee83931ca7efb61468bd80593ee6ebb8` verified that Tab reaches all five expected controls, B opens the Scoreboard, Escape restores canvas focus, and Tab resumes forward traversal. Drive, Aim and Fire were fully within 320×568, 390×844 and 844×390, with a smallest control dimension of 54 CSS pixels. Landscape HUD still clips the HP and kill count rectangle margins at the bottom until the page is scrolled. Low-GPU cadence was still materially problematic on the same exact candidate: blank p95 16.8 ms, arena idle 200 ms and drive+fire 300 ms, all in a single 1440×900 foreground tab.
+
+## Cinder Relay first minute — normal bot settings
+
+[Refined repeat](2026-12-18-62f042d-first-minute.json), same exact `62f042d` build. One Chromium headless context at a time, one guest plus six default bots, real WASD/pointer/keyboard fire on desktop and Drive/Aim pad contacts on touch. Both used the default projected-3D fallback; negotiated gzip was observed and decoded on both. From the tester's live-HUD-ready point (a conservative checkpoint that includes revision and renderer checks):
+
+| Layout | First in-frame bot tag | First drive confirmed | First shot | First HP loss | Deaths within minute |
+|---|---:|---:|---:|---:|---:|
+| 1440×900 desktop | Already present, 2.2 s before checkpoint | 1.8 s | 1.8 s | 1.6 s | 8 |
+| 390×844 emulated touch | 4.4 s | 1.0 s | 5.8 s | 6.5 s | 7 |
+
+- Desktop moved and got a shot off on the opening life, but the first downed snapshot followed about 0.1 s later. Touch registered a kill about 6.0 s after the checkpoint and survived about 10.7 s from its first live snapshot. Both showed the rearm notice.
+- All 15 ended lives in the repeat included server-confirmed movement before death. Three ended without a recorded shot. In an earlier, more coarsely instrumented pilot on the same build, both first lives ended without a shot, but both could move. The pilot sampled tags only between gestures, so its tag-versus-damage ordering is not reliable. These runs show a short response window in this setup, not an unavoidable spawn kill. The script's preparation and slow renderer also consume part of the opening life; do not attribute that time to spawn geometry.
+- The fixed-heading repeat saw seven low-displacement attempts on desktop and five on touch (33 attempts per layout); both recovered movement on another heading. No fully stuck exit was reproduced. The trial did not reliably distinguish intended cover contacts, world edges and render/input delay. A rendered tag can be drawn over cover or omitted at screen edges or at distance on touch; this trial does not establish cover readability or exact sight time.
+
+The opening is busy rather than empty in these bot matches. Before tuning spawn locations or shield timing from this evidence, repeat with a human on a hardware phone and watch the first in-frame opponent silhouette/tracer and cover edge, especially when the touch label is absent.

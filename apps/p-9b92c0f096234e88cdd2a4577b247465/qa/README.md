@@ -24,6 +24,16 @@ For a repeatable guest duel, start the exact integration checkout with `PORT=181
 
 Before public DNS, an operations-verified ALB IPv4 can be used with `--mode integration --stage-ip VERIFIED_STAGE_IP --expect-sha EXPECTED_FULL_40_HEX_SHA` at the canonical origin. This changes Chromium resolution for that host only; TLS remains enforced, including in-browser `/version` and `/healthz` fetches. It is staging evidence, not a public DNS pass. Do not guess the address or run any mutating operation.
 
+## First-minute Cinder Relay review
+
+With the exact guest-only build running on loopback at the default six bots:
+
+```sh
+node first-minute.mjs --origin http://127.0.0.1:18184 --expect-sha EXPECTED_FULL_40_HEX_SHA
+```
+
+This takes one 60-second run per layout, timing from the live HUD becoming ready. It uses keyboard/mouse and touch controls, tries fixed drive headings (including obstructions), and fires only after detecting an in-frame bot name tag. It records cues, server-confirmed movement, shots, HP losses, deaths and re-entry. A tag can be clipped, omitted or drawn over cover; it is not proof that the corresponding tank or cover is easy to read. A movement stall is a prompt to inspect the route, not proof of a bug or its cause. This scripted check is limited to a private loopback arena; it does not replace representative playtesting or public verification.
+
 ## What the browser cases prove
 
 | Case | Positive evidence required |
