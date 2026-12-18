@@ -8,10 +8,10 @@ app=apps/p-9b92c0f096234e88cdd2a4577b247465
 base=docker.io/library/node@sha256:987aaf3d2df4ec9686fff519d7a4f88b30843b1eed8576c14a045db49fcced96
 region=us-east-1
 crane=${CRANE_BIN:-crane}
-inventory=${1:?Usage: publish.sh INVENTORY SHA [runtime paths...] | publish.sh INVENTORY probe}
+inventory=${1:?Usage: publish.sh INVENTORY SHA | publish.sh INVENTORY probe}
 release=${2:?Specify a 40-character SHA or probe}
-shift 2
-if [[ $(uname -m) != x86_64 || $($crane version) != 0.20.6 ]]; then
+[[ $# == 2 ]]
+if [[ $(uname -m) != x86_64 || $("$crane" version) != 0.20.6 ]]; then
   echo 'Need Linux x86-64 and verified crane 0.20.6' >&2; exit 1
 fi
 if [[ "$release" == probe ]]; then
@@ -19,7 +19,7 @@ if [[ "$release" == probe ]]; then
   release="probe-$sha"
   probe=1
 else
-  [[ "$release" =~ ^[0-9a-f]{40}$ && $# -gt 0 ]] || { echo 'Need full Git SHA and explicit runtime paths' >&2; exit 1; }
+  [[ "$release" =~ ^[0-9a-f]{40}$ ]] || { echo 'Need full Git SHA' >&2; exit 1; }
   sha=$release
   probe=0
 fi
@@ -36,11 +36,9 @@ mkdir -p "$staging/root/app" "$staging/registry" "$staging/home"
 if [[ "$probe" == 1 ]]; then
   git -C "$git_root" show "$sha:$app/infra/probe.mjs" > "$staging/root/app/server.mjs"
 else
-  # Reject path traversal, symlinks, git submodules, credentials, and non-runtime infra/test files.
-  for path in "$@"; do
-    [[ "$path" =~ ^[a-zA-Z0-9_@-][a-zA-Z0-9_@./-]*$ && "$path" != *..* && "$path" != infra && "$path" != infra/* ]] || exit 1
-  done
-  git -C "$git_root" archive --format=tar "$sha:$app" server.mjs package.json package-lock.json "$@" > "$staging/source.tar"
+  # The runtime allowlist is part of the release contract, not an operator argument.
+  git -C "$git_root" archive --format=tar "$sha:$app" \
+    server.mjs package.json package-lock.json server game public identity > "$staging/source.tar"
   python3 - "$staging/source.tar" "$staging/root/app" <<'PY'
 import re, sys, tarfile
 with tarfile.open(sys.argv[1]) as tar:
@@ -51,7 +49,8 @@ with tarfile.open(sys.argv[1]) as tar:
             for p in parts
         ):
             raise SystemExit('Unsafe file in Git runtime export')
-    tar.extractall(sys.argv[2], filter='data')
+    # Every archive member has been checked above; compatible with worker Python 3.11.
+    tar.extractall(sys.argv[2])
 PY
   # Run the exact Node/npm binaries from the pinned runtime image. Dependency scripts
   # and private registry/user config are disabled; no task credentials reach npm ci.

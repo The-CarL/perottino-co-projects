@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import base64
+import fcntl
 import hashlib
 import http.client
 import json
@@ -111,8 +112,15 @@ class Project:
 
     def save(self, **kw):
         with self.lock:
-            self.s.update(self.identity() | kw)
-            write(self.p, self.s)
+            self.p.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.p.with_suffix('.lock'), os.O_CREAT | os.O_RDWR, 0o600)
+            with os.fdopen(fd, 'w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                current = json.loads(self.p.read_text()) if self.p.exists() else {}
+                if current and any(current.get(k) != v for k, v in self.identity().items()):
+                    raise RuntimeError('Inventory changed ownership while operation was running')
+                self.s.update(current | self.identity() | kw)
+                write(self.p, self.s)
         for k, v in kw.items():
             if isinstance(v, (str, int)):
                 print(f'{k}: {v}', flush=True)
@@ -322,7 +330,9 @@ class Project:
                 raise RuntimeError('ALB attachments differ from inventory')
             cli('elbv2', 'modify-load-balancer-attributes', data={'LoadBalancerArn': self.s['alb'],
                 'Attributes': [{'Key': 'idle_timeout.timeout_seconds', 'Value': '75'},
-                               {'Key': 'routing.http.drop_invalid_header_fields.enabled', 'Value': 'true'}]})
+                    {'Key': 'routing.http.drop_invalid_header_fields.enabled', 'Value': 'true'},
+                    {'Key': 'routing.http.xff_header_processing.mode', 'Value': 'append'},
+                    {'Key': 'routing.http.xff_client_port.enabled', 'Value': 'false'}]})
         def target():
             try:
                 x = cli('elbv2', 'describe-target-groups', '--names', self.balancer)['TargetGroups'][0]
@@ -339,7 +349,7 @@ class Project:
             if x['TargetGroupArn'] != self.s.get('target') or x['VpcId'] != self.s['vpc'] or x['Port'] != PORT or x['TargetType'] != 'ip':
                 raise RuntimeError('Target group mismatch')
             self.elb_owned(self.s['target'])
-            if x['LoadBalancerArns'] and x['LoadBalancerArns'] != [self.s.get('alb')]:
+            if x.get('LoadBalancerArns') and x['LoadBalancerArns'] != [self.s.get('alb')]:
                 raise RuntimeError('Target is attached to a different load balancer')
             cli('elbv2', 'modify-target-group-attributes', data={'TargetGroupArn': self.s['target'],
                 'Attributes': [{'Key': 'deregistration_delay.timeout_seconds', 'Value': '10'}]})
@@ -425,6 +435,8 @@ class Project:
                 self.elb_owned(arn)
             t = cli('elbv2', 'describe-target-groups', '--target-group-arns', self.s['target'])['TargetGroups'][0]
             a = cli('elbv2', 'describe-load-balancers', '--load-balancer-arns', self.s['alb'])['LoadBalancers'][0]
+            attrs = {x['Key']: x['Value'] for x in
+                     cli('elbv2', 'describe-load-balancer-attributes', '--load-balancer-arn', self.s['alb'])['Attributes']}
             routes = cli('elbv2', 'describe-rules', '--listener-arn', self.s['listener'])['Rules']
             route = [x for x in routes if not x['IsDefault']]
             if (t['LoadBalancerArns'] != [self.s['alb']] or t['VpcId'] != self.s['vpc'] or
@@ -432,6 +444,8 @@ class Project:
                 a['DNSName'] != self.s['alb_dns'] or a['VpcId'] != self.s['vpc'] or
                 set(a['SecurityGroups']) != {self.s['alb_sg']} or
                 {x['SubnetId'] for x in a['AvailabilityZones']} != {self.s['subnet_1'], self.s['subnet_2']} or
+                attrs.get('routing.http.xff_header_processing.mode') != 'append' or
+                attrs.get('routing.http.xff_client_port.enabled') != 'false' or
                 len(route) != 1 or route[0]['RuleArn'] != self.s['host_rule'] or
                 route[0]['Conditions'][0]['Values'] != [HOST] or route[0]['Actions'][0]['TargetGroupArn'] != self.s['target']):
                 raise RuntimeError('ALB, target and HTTPS host route no longer match inventory')
@@ -450,9 +464,9 @@ class Project:
                                       + re.escape(env('SECRET_PREFIX')) + r'[A-Za-z0-9/_+=.@-]+',
             'IRON_DDB_TABLE': re.escape(env('AWS_PREFIX')) + r'[A-Za-z0-9_.-]+',
         }
-        if 'IRON_ADMIN_SUB' in config:
-            expected['IRON_ADMIN_SUB'] = r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}'
-        if set(config) != set(expected) or any(not isinstance(config[k], str) or not re.fullmatch(p, config[k])
+        if 'IRON_ADMIN_EMAIL_SHA256' in config:
+            expected['IRON_ADMIN_EMAIL_SHA256'] = r'[a-f0-9]{64}'
+        if not isinstance(config, dict) or set(config) != set(expected) or any(not isinstance(config[k], str) or not re.fullmatch(p, config[k])
                                                for k, p in expected.items()):
             raise RuntimeError('Configuration must contain only expected non-secret resource identifiers')
         def own_dependency(tags):
@@ -571,35 +585,88 @@ class Project:
                   f"pending={service['pendingCount']} targets={states}", flush=True)
             if states.count('healthy') > 1 or service['runningCount'] > 1:
                 raise RuntimeError('Single authoritative arena invariant violated')
-            if primary['taskDefinition'] != revision['arn'] or primary.get('rolloutState') == 'FAILED':
+            if ((primary['taskDefinition'] != revision['arn'] and time.monotonic() - clock > 35)
+                or primary.get('rolloutState') == 'FAILED'):
                 raise RuntimeError('Deployment failed or ECS activated a different revision')
-            if (primary.get('rolloutState') == 'COMPLETED' and len(service['deployments']) == 1 and
+            if (primary['taskDefinition'] == revision['arn'] and primary.get('rolloutState') == 'COMPLETED' and len(service['deployments']) == 1 and
                 service['runningCount'] == 1 and service['pendingCount'] == 0 and states == ['healthy']):
                 return
             successive += 1
             time.sleep(min(8 + successive, 15))
         raise RuntimeError('Time budget expired before exact revision and target reached a stable state')
 
-    def deploy(self, sha, mode, config_path):
+    def deploy(self, sha, mode, config_path, new_revision=False):
         if not re.fullmatch(r'[a-f0-9]{40}', sha):
             raise RuntimeError('Provide an exact reviewed or infrastructure Git object SHA')
         self.check_dependencies()
         s = self.service(absent=True)
         c = self.s.get('candidate', {})
-        if s and c.get('sha') == sha and c.get('mode') == mode and s['taskDefinition'] == c.get('arn'):
+        config = json.loads(config_path.read_text()) if mode == 'production' else {}
+        fingerprint = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+        binding = {k: config[k] for k in ('IRON_COGNITO_POOL_ID', 'IRON_DDB_TABLE') if k in config}
+        if mode == 'production' and self.s.get('identity_binding') not in (None, binding):
+            raise RuntimeError('Cognito pool or progress table changed; an account/data migration is required')
+        if not new_revision and s and c.get('sha') == sha and c.get('mode') == mode and s['taskDefinition'] == c.get('arn'):
             if mode == 'production':
                 # A fixed revision includes the runtime settings as registered. Do not reuse when those changed.
-                config = json.loads(config_path.read_text())
-                prior = self.s.get('candidate_config')
-                if prior != config:
-                    raise RuntimeError('Fixed revision settings changed; explicitly register newer artifact/revision')
+                if self.s.get('candidate_settings_sha256') != fingerprint:
+                    raise RuntimeError('Fixed revision settings changed; explicitly register a newer revision')
             revision = self.revision(c['arn'])
         else:
-            config = json.loads(config_path.read_text()) if mode == 'production' else {}
             revision = self.register(sha, mode, config)
             self.set_task(revision, s)
-            self.save(candidate_config=config)
+            self.save(candidate_settings_sha256=fingerprint)
+            if mode == 'production':
+                self.save(identity_binding=binding)
         self.await_release(revision)
+
+    def verify_runtime(self):
+        self.check_dependencies()
+        svc = self.service()
+        revision = self.revision(svc['taskDefinition'])
+        if revision['mode'] != 'production' or revision != self.s.get('candidate'):
+            raise RuntimeError('Runtime check requires the selected production revision')
+        # Isolated one-shot process using the candidate image and role, no listener/arena/public endpoint.
+        source = '''
+          import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
+          const c = new SecretsManagerClient({region: 'us-east-1', maxAttempts: 2});
+          try {
+            const x = await c.send(new GetSecretValueCommand({ SecretId: process.env.IRON_COGNITO_SECRET_ID }),
+                                   { abortSignal: AbortSignal.timeout(10_000) });
+            if (!x.SecretString && !x.SecretBinary?.length) throw new Error('Empty secret');
+            console.log(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:true}));
+          } catch (e) {
+            console.error(JSON.stringify({event:'deployment.dependency-check', roleSecretRead:false,
+              code: /^(AccessDeniedException|ResourceNotFoundException|AbortError)$/.test(e.name) ? e.name : 'internal'}));
+            process.exitCode = 1;
+          } finally { c.destroy(); }
+        '''
+        task = cli('ecs', 'run-task', data={
+            'cluster': self.s['cluster'], 'taskDefinition': revision['arn'],
+            'count': 1, 'launchType': 'FARGATE', 'platformVersion': '1.4.0',
+            'networkConfiguration': svc['networkConfiguration'],
+            'overrides': {'containerOverrides': [{'name': 'arena', 'command': ['node', '--input-type=module', '-e', source]}]},
+            'startedBy': 'iron-meridian-dependency-check',
+            'tags': self.array(revision['sha'], lower=True, **{'iron-meridian:mode': 'dependency-check'})
+        }, *('--query', '{tasks:tasks[].taskArn,failed:failures[].reason}'))
+        if task['failed'] or len(task['tasks']) != 1:
+            raise RuntimeError(f"Runtime dependency check did not place exactly one task: {task['failed']}")
+        arn = task['tasks'][0]
+        print('Placed isolated runtime dependency check ' + arn, flush=True)
+        end = time.monotonic() + 180
+        while time.monotonic() < end:
+            x = cli('ecs', 'describe-tasks', '--cluster', self.s['cluster'], '--tasks', arn, '--include', 'TAGS',
+                    '--query', 'tasks[0].{lastStatus:lastStatus,revision:taskDefinitionArn,tags:tags,' +
+                    'code:containers[0].exitCode,reason:stopCode}')
+            if x and x['lastStatus'] == 'STOPPED':
+                self.own(x['tags'], arn)
+                if x['revision'] != revision['arn'] or x['code'] != 0:
+                    raise RuntimeError(f"Dependency task failed (exit {x['code']}, ECS stop code {x['reason']})")
+                self.save(runtime_secret_verified={'task': arn, 'revision': revision['arn'], 'at': self.now})
+                print('Project task role read the expected identity secret without printing its value', flush=True)
+                return
+            time.sleep(5)
+        raise RuntimeError('Timeout: verify the isolated dependency-check task status before starting another')
 
     def dns_record(self):
         name = HOST + '.'
@@ -619,6 +686,8 @@ class Project:
     def publish_dns(self):
         if self.s.get('verified', {}).get('mode') != 'production':
             raise RuntimeError('No verified production revision; no DNS change')
+        if self.s.get('runtime_secret_verified', {}).get('revision') != self.s['verified']['arn']:
+            raise RuntimeError('No task-role secret read evidence for exact production revision; no DNS change')
         self.check_dependencies()
         s = self.service()
         if s['taskDefinition'] != self.s['verified']['arn'] or self.s['candidate'] != self.s['verified']:
@@ -697,10 +766,115 @@ class Project:
         old_task = self.running(revision)
         cli('ecs', 'update-service', '--cluster', self.s['cluster'], '--service', self.s['service'],
             '--task-definition', revision['arn'], '--force-new-deployment', '--query', 'service.serviceArn')
+        # Don't mistake an eventually consistent description of the old healthy task for recovery.
+        for _ in range(5):
+            updated = self.service()
+            if any(d['status'] == 'PRIMARY' and d['id'] not in {prior['id'] for prior in service['deployments']}
+                   for d in updated['deployments']):
+                break
+            time.sleep(4)
+        else:
+            raise RuntimeError('ECS did not present a new forced-replacement deployment')
         self.smoke(revision, public=bool(self.s.get('dns')))
         if self.s['last_smoke']['task'] == old_task:
             raise RuntimeError('Old task was not replaced')
         print('Confirmed task replacement; validate app reconnect and player persistence separately', flush=True)
+
+    def monitor(self):
+        self.elb_owned(self.s['alb'])
+        self.elb_owned(self.s['target'])
+        lb = self.s['alb'].split('loadbalancer/', 1)[1]
+        target = 'targetgroup/' + self.s['target'].split('targetgroup/', 1)[1]
+        aln = 'AWS/ApplicationELB'
+        lb_dims = ['LoadBalancer', lb]
+        tg_dims = ['TargetGroup', target, *lb_dims]
+        ecs_dims = ['ClusterName', self.name, 'ServiceName', self.name]
+        def m(ns, metric, dims, stat=None):
+            return [ns, metric, *dims] + ([{'stat': stat}] if stat else [])
+        def metric(title, metrics, x, y, stat='Average', period=60, annotations=None):
+            return {'type': 'metric', 'x': x, 'y': y, 'width': 12, 'height': 6, 'properties': {
+                'title': title, 'metrics': metrics, 'region': REGION, 'stat': stat, 'period': period,
+                **({'annotations': {'horizontal': annotations}} if annotations else {})}}
+        marker = f'Iron Meridian ops; owner inventory product `{PRODUCT}`. '
+        baseline = '$36.39/mo at 730 h: 0.25 vCPU / 0.5 GiB Fargate + ALB + 3 public IPv4.'
+        body = {'start': '-PT6H', 'periodOverride': 'inherit', 'widgets': [
+            {'type': 'text', 'x': 0, 'y': 0, 'width': 24, 'height': 3, 'properties': {'markdown':
+                f'# Iron Meridian operations\n{marker}[Public game]({ORIGIN}) · check `/healthz` and `/version` during incidents. '
+                f'{baseline} Variable LCU/logs/data/identity and monitoring charges excluded; not an AWS bill.'}},
+            metric('Availability: exactly one healthy target', [m(aln, 'HealthyHostCount', tg_dims, 'Minimum'),
+                m(aln, 'UnHealthyHostCount', tg_dims, 'Maximum'), m(self.name, 'Healthy', [], 'Minimum')], 0, 3),
+            metric('ALB and origin 5xx vs HTTP requests', [m(aln, 'HTTPCode_ELB_5XX_Count', lb_dims),
+                m(aln, 'HTTPCode_Target_5XX_Count', lb_dims), m(aln, 'RequestCount', lb_dims)], 12, 3, 'Sum'),
+            metric('Engagement: concurrent players, registered players, bots', [m(self.name, n, [])
+                for n in ('Players', 'RegisteredPlayers', 'Bots')], 0, 9, 'Maximum'),
+            metric('Engagement/flow: joins, kills, rejected upgrades', [m(self.name, n, [])
+                for n in ('Joins', 'Kills', 'RejectedUpgrades')], 12, 9, 'Sum'),
+            metric('Arena tick duration (ms) and dropped ticks', [m(self.name, 'AverageTickMs', []),
+                m(self.name, 'PeakTickMs', [], 'Maximum'), m(self.name, 'DroppedTicks', [], 'Sum')], 0, 15),
+            metric('Fargate task utilization (%)', [m('AWS/ECS', n, ecs_dims)
+                for n in ('CPUUtilization', 'MemoryUtilization')], 12, 15),
+            metric('Progress persistence errors', [m(self.name, 'PersistenceErrors', [])], 0, 21, 'Sum'),
+            metric('Transport and logs: data bytes / 5 min', [m(aln, 'ProcessedBytes', lb_dims),
+                m(self.name, 'SnapshotBytes', []), m('AWS/Logs', 'IncomingBytes', ['LogGroupName', self.log])],
+                12, 21, 'Sum', 300),
+            metric('Measured ALB usage and projected variable LCU $/mo', [
+                [aln, 'ConsumedLCUs', *lb_dims, {'id': 'lcu', 'stat': 'Average'}],
+                [{'expression': 'lcu * 0.008 * 730', 'label': 'Variable $/mo at current rate',
+                  'id': 'cost', 'yAxis': 'right'}]], 0, 27, period=300),
+        ]}
+        def dashboard():
+            # GetDashboard isn't granted to this worker. Use the narrow prefix/list read
+            # and require an exact recorded ARN + last modification before an update.
+            def existing():
+                rows = cli('cloudwatch', 'list-dashboards', '--dashboard-name-prefix', self.name)['DashboardEntries']
+                return next((r for r in rows if r['DashboardName'] == self.name), None)
+            prior = existing()
+            if prior and (self.s.get('dashboard') != prior['DashboardArn'] or
+                          self.s.get('dashboard_modified') != prior['LastModified']):
+                raise RuntimeError('Existing dashboard is not in owned inventory or changed outside this operator')
+            result = cli('cloudwatch', 'put-dashboard', '--dashboard-name', self.name, '--dashboard-body', json.dumps(body))
+            if result['DashboardValidationMessages']:
+                raise RuntimeError('CloudWatch dashboard validation reported messages')
+            saved = existing()
+            if not saved:
+                raise RuntimeError('Dashboard write not confirmed; reconcile before retrying')
+            self.save(dashboard=saved['DashboardArn'], dashboard_modified=saved['LastModified'])
+        def alarm(suffix, ns, name, dims, stat, threshold, comparison, miss, periods=2, period=60):
+            alarm_name = self.name + '-' + suffix
+            prior = cli('cloudwatch', 'describe-alarms', '--alarm-names', alarm_name)['MetricAlarms']
+            if prior:
+                self.own(cli('cloudwatch', 'list-tags-for-resource', '--resource-arn', prior[0]['AlarmArn'])['Tags'], alarm_name)
+            cli('cloudwatch', 'put-metric-alarm', data={
+                'AlarmName': alarm_name, 'AlarmDescription': 'Iron Meridian: ' + suffix,
+                'Namespace': ns, 'MetricName': name, 'Dimensions': [{'Name': k, 'Value': v} for k, v in zip(dims[::2], dims[1::2])],
+                'Statistic': stat, 'Period': period, 'EvaluationPeriods': periods, 'Threshold': threshold,
+                'ComparisonOperator': comparison, 'TreatMissingData': miss,
+                **({'Tags': self.array()} if not prior else {}),
+            })
+        ge = 'GreaterThanOrEqualToThreshold'
+        with ThreadPoolExecutor() as pool:
+            dashboard_future = pool.submit(dashboard)
+            alarms = [
+                ('no-healthy-arena', aln, 'HealthyHostCount', tg_dims, 'Minimum', 1, 'LessThanThreshold', 'breaching'),
+                ('elb-5xx', aln, 'HTTPCode_ELB_5XX_Count', lb_dims, 'Sum', 5, ge, 'notBreaching'),
+                ('progress-errors', self.name, 'PersistenceErrors', [], 'Sum', 1, ge, 'notBreaching', 1),
+                ('tick-lag', self.name, 'AverageTickMs', [], 'Average', 33, ge, 'notBreaching', 3),
+                ('lcu-spend', aln, 'ConsumedLCUs', lb_dims, 'Average', 2, ge, 'notBreaching', 3, 300),
+            ]
+            fs = [pool.submit(alarm, *rule) for rule in alarms]
+            failures = []
+            successes = []
+            for f, name in zip([dashboard_future, *fs], ['dashboard', *(a[0] for a in alarms)]):
+                try:
+                    f.result()
+                    if name != 'dashboard':
+                        successes.append(self.name + '-' + name)
+                except (AwsError, RuntimeError) as e:
+                    failures.append(f'{name}: {e}')
+        if successes:
+            self.save(alarms=successes)
+        if failures:
+            raise RuntimeError('\n'.join(failures))
 
 
 def smoke_endpoint(dial, revision):
@@ -723,7 +897,7 @@ def smoke_endpoint(dial, revision):
         raise RuntimeError(f'/version expected 200, got {status}')
     v = json.loads(body)
     expected = revision['sha'] if revision['mode'] == 'production' else 'probe-' + revision['sha']
-    if expected not in [v.get(k) for k in ('releaseSha', 'release', 'sha', 'version')]:
+    if expected not in [v.get(k) for k in ('revision', 'releaseSha', 'release', 'sha', 'version')]:
         raise RuntimeError('/version did not return the exact requested revision')
     prod = revision['mode'] == 'production'
     status, headers, body = http('/')
@@ -736,6 +910,27 @@ def smoke_endpoint(dial, revision):
         raise RuntimeError('ALB did not reject an unrelated Host')
 
     def ws(origin):
+        def send_frame(raw, opcode, data):
+            if len(data) > 125:
+                raise RuntimeError('Smoke frame too large')
+            mask = os.urandom(4)
+            raw.sendall(bytes([0x80 | opcode, 0x80 | len(data)]) + mask +
+                        bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+        def frame(r):
+            head = r.fp.read(2)
+            if len(head) != 2 or head[1] & 0x80 or not head[0] & 0x80:
+                raise RuntimeError('Unexpected WebSocket frame in smoke')
+            length = head[1] & 127
+            if length in (126, 127):
+                length = int.from_bytes(r.fp.read(2 if length == 126 else 8), 'big')
+            if length > 1024 * 1024:
+                raise RuntimeError('Oversized frame in smoke')
+            data = r.fp.read(length)
+            if len(data) != length:
+                raise RuntimeError('Incomplete smoke WebSocket frame')
+            return head[0] & 15, data
+
         with conn() as raw:
             key = base64.b64encode(os.urandom(16)).decode('ascii')
             raw.sendall((f'GET /ws HTTP/1.1\r\nHost: {HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
@@ -746,21 +941,46 @@ def smoke_endpoint(dial, revision):
                 accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode('ascii')).digest()).decode()
                 if r.headers.get('Sec-WebSocket-Accept') != accept:
                     raise RuntimeError('Bad WebSocket accept header')
-                if not prod:
-                    first = r.fp.read(2)
-                    if len(first) != 2 or first[0] != 0x81 or b'NOT THE GAME' not in r.fp.read(first[1]):
+                if origin != ORIGIN:
+                    raise RuntimeError('Unrelated Origin erroneously selected for upgrade')
+                if prod:
+                    welcome = None
+                    snapshot_seen = False
+                    nonce = int.from_bytes(os.urandom(4), 'big')
+                    send_frame(raw, 1, json.dumps({'t': 'ping', 'ts': nonce}).encode())
+                    pong_seen = False
+                    for _ in range(80):
+                        opcode, payload = frame(r)
+                        if opcode == 9:
+                            send_frame(raw, 10, payload)
+                        if opcode == 1:
+                            m = json.loads(payload)
+                            if m.get('t') == 'welcome':
+                                welcome = m.get('id')
+                            elif m.get('t') == 'snapshot' and welcome:
+                                snapshot_seen |= any(t.get('id') == welcome for t in m.get('tanks', []))
+                            elif m.get('t') == 'pong':
+                                pong_seen |= m.get('ts') == nonce
+                            if welcome and snapshot_seen and pong_seen:
+                                break
+                        if opcode == 8:
+                            raise RuntimeError('Guest WebSocket closed before welcome/snapshot/pong')
+                    if not (welcome and snapshot_seen and pong_seen):
+                        raise RuntimeError('Missing a guest welcome, authoritative own tank snapshot or app pong')
+                    send_frame(raw, 8, b'\x03\xe8')
+                else:
+                    opcode, marked = frame(r)
+                    if opcode != 1 or b'NOT THE GAME' not in marked:
                         raise RuntimeError('Expected labeled probe frame through the ALB')
-                # Protocol close with client-to-server masking, not an app command.
-                mask = os.urandom(4)
-                raw.sendall(b'\x88\x82' + mask + bytes([0x03 ^ mask[0], 0xE8 ^ mask[1]]))
             return r.status
 
     bad = ws('https://invalid.example')
     good = ws(ORIGIN)
-    if bad not in (400, 401, 403, 404) or good not in ((101, 401) if prod else (101,)):
+    if bad != 403 or good != 101:
         raise RuntimeError(f'WebSocket verification failed (wrong origin {bad}, expected origin {good})')
     checks = {'tls_sni': HOST, 'health': 200, 'version': expected, 'wrong_host': 404,
-              'expected_origin_ws': good, 'wrong_origin_ws': bad}
+              'expected_origin_ws': good, 'wrong_origin_ws': bad,
+              'gameplay_transport': 'welcome/snapshot/pong' if prod else 'labeled probe frame'}
     print(json.dumps(checks), flush=True)
     return checks
 
@@ -769,7 +989,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--inventory', type=Path, required=True)
     sub = p.add_subparsers(dest='operation', required=True)
-    for op in ('provision', 'repository', 'publish-dns', 'rollback', 'restart'):
+    for op in ('provision', 'repository', 'publish-dns', 'rollback', 'restart', 'monitor', 'verify-runtime'):
         sub.add_parser(op)
     sm = sub.add_parser('smoke')
     sm.add_argument('--public', action='store_true')
@@ -777,6 +997,7 @@ def main():
     d.add_argument('--sha', required=True)
     d.add_argument('--mode', choices=['probe', 'production'], required=True)
     d.add_argument('--config', type=Path)
+    d.add_argument('--new-revision', action='store_true', help='register changed settings with the same SHA')
     args = p.parse_args()
     project = Project(args.inventory)
     if args.operation == 'repository':
@@ -789,7 +1010,7 @@ def main():
     elif args.operation == 'deploy':
         if (args.mode == 'production') != bool(args.config):
             p.error('Only production deploys require --config')
-        project.deploy(args.sha, args.mode, args.config)
+        project.deploy(args.sha, args.mode, args.config, args.new_revision)
     elif args.operation == 'publish-dns':
         project.publish_dns()
     elif args.operation == 'smoke':
@@ -798,6 +1019,10 @@ def main():
         project.rollback()
     elif args.operation == 'restart':
         project.restart()
+    elif args.operation == 'monitor':
+        project.monitor()
+    elif args.operation == 'verify-runtime':
+        project.verify_runtime()
 
 
 if __name__ == '__main__':
