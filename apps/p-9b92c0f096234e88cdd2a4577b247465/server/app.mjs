@@ -54,7 +54,8 @@ export async function createApp({ arena, identity, origin, production = false, t
 
   function status() {
     const current = arena.snapshot();
-    return { players: peers.size, maxPlayers, authenticated: [...peers.values()].filter(p => p.subject && p.kind !== 'guest').length, bots: current.tanks.filter(t => t.bot).length, tick: current.tick, ...lastHealth, snapshotBytes, uptimeSeconds: Math.floor(process.uptime()), revision };
+    const latestHealth = metrics.tickCount ? { avgTickMs: Math.round(100 * metrics.tickSum / metrics.tickCount) / 100, peakTickMs: Math.round(100 * metrics.tickPeak) / 100, droppedTicks: metrics.dropped } : lastHealth;
+    return { players: peers.size, maxPlayers, authenticated: [...peers.values()].filter(p => p.subject && p.kind !== 'guest').length, bots: current.tanks.filter(t => t.bot).length, tick: current.tick, ...latestHealth, snapshotBytes, uptimeSeconds: Math.floor(process.uptime()), revision };
   }
   function writeMetrics() {
     lastHealth = { avgTickMs: Math.round((metrics.tickCount ? metrics.tickSum / metrics.tickCount : 0) * 100) / 100, peakTickMs: Math.round(metrics.tickPeak * 100) / 100, droppedTicks: metrics.dropped };
@@ -68,7 +69,7 @@ export async function createApp({ arena, identity, origin, production = false, t
     if (req.method !== 'GET' && req.method !== 'PUT') throw new HttpError(405, 'Method not allowed.');
     if ((req.method === 'PUT' || req.headers.origin !== undefined) && !safeOrigin(req, origin)) throw new HttpError(403, 'Wrong origin.');
     const session = await identity.getSession(req);
-    if (!session) throw new HttpError(401, 'Sign in from the arena first.');
+    if (!session || session.kind === 'guest') throw new HttpError(401, 'Sign in from the arena first.');
     if (session.admin !== true) throw new HttpError(403, 'An administrator account is required.');
     if (req.method === 'GET') {
       json(res, 200, { settings: arena.config, configRevision, status: status(), schema: arena.configSchema ?? null });
