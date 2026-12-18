@@ -1,0 +1,9 @@
+node_modules/
+artifacts/
+.env*
+*.har
+*.zip
+*.webm
+*.png
+*.jpg
+*.jpeg

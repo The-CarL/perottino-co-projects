@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "time": "2026-12-18T16:59:02.351Z",
+  "mode": "live",
+  "origin": "https://game.apps.co.carloperottino.com",
+  "steps": [
+    {
+      "id": "desktop-navigate",
+      "status": "fail",
+      "elapsedMs": 593,
+      "code": "dns-resolution-failed"
+    },
+    {
+      "id": "phone-navigate",
+      "status": "fail",
+      "elapsedMs": 591,
+      "code": "dns-resolution-failed"
+    },
+    {
+      "id": "deployed-revision",
+      "status": "blocked",
+      "elapsedMs": 0,
+      "code": "expected-revision-not-provided"
+    },
+    {
+      "id": "initial-shared-world",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "two-guests",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-movement",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-independent-aim",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-fire",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "phone-touch-combination",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "duel-death-respawn",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-reconnect",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "desktop-frame-pacing",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "phone-frame-pacing",
+      "status": "blocked",
+      "code": "page-not-loaded"
+    },
+    {
+      "id": "visual-fun-accessibility",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-journey",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "progress-persistence",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "account-recovery",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    },
+    {
+      "id": "admin-authorization",
+      "status": "blocked",
+      "code": "separate-manual-evidence-required"
+    }
+  ],
+  "browser": "150.0.7871.100"
+}

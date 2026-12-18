@@ -1,0 +1,12 @@
+{
+  "name": "iron-meridian-independent-qa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "journey": "node journey.mjs"
+  },
+  "devDependencies": { "playwright-core": "1.57.0" }
+}
