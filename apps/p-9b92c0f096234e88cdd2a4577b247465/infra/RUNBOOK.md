@@ -56,3 +56,15 @@ US East 1 Linux/x86 on-demand estimate, 730h/month, excluding free tiers: Fargat
 Current worker denials: `cloudwatch:GetDashboard` and `cloudwatch:PutDashboard` on the exact project dashboard ARN; `cloudwatch:DescribeAlarms` and `cloudwatch:ListTagsForResource` on named project alarms; `cloudwatch:GetMetricData` and `cloudwatch:GetMetricStatistics`. `ListDashboards` worked and confirmed no pre-existing project dashboard. No managed dashboard or alarms are claimed. `run report --output /absolute/private/path/iron-ops.html` uses owned ECS and ALB state and sanitized, one-hour aggregate CloudWatch Logs samples. Refresh on demand; it neither sends alerts nor shows billed amounts or observed LCUs.
 
 `ce:GetCostAndUsage` was denied for the employee task role in `us-east-1` for the project-tag-filtered query; the list-price baseline and CloudWatch usage are estimates, not incurred charges. Request an authorized billing report for the exact project or approved cost-allocation tag, not account-wide access. Update records with measured usage and billed costs when available. Avoid leaving unused publicly addressed tasks or load balancers running without an active need.
+
+Internet egress can outweigh the idle baseline. In a short **loopback** sample
+with 24 synthetic players, 16 bots and negotiated compression, the server sent
+about 40.6 KiB/s per player. If that specific load and rate ran continuously
+for 730 hours, outbound gameplay alone would be about 2.6 TB (decimal), or
+about **$236/month** at an illustrative $0.09/GB before free allowances. The
+same outbound bytes would represent about **$21/month** of additional
+byte-driven ALB LCU usage at $0.008/GB if bytes were the binding dimension;
+ingress, HTTP, TLS and other LCU dimensions can increase that figure. This is
+a traffic scenario, not a forecast or a production capacity result. Watch
+processed bytes, concurrent players and tick lag as usage grows; do not raise
+the player cap before checking both server headroom and the cost trend.
