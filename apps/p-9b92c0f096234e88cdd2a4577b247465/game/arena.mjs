@@ -3,6 +3,7 @@ import { ARENA } from './terrain.mjs';
 import { RULES } from './config.mjs';
 
 const MAX_PLAYERS = 48;
+const DECALS = new Set(['none', 'chevron', 'star', 'stripes']);
 const rounded = (n, scale) => Math.round(n * scale) / scale;
 const world = Object.freeze({
   id: ARENA.id, name: ARENA.name, width: ARENA.width, height: ARENA.height,
@@ -15,7 +16,8 @@ const world = Object.freeze({
 function profileFields(profile) {
   const name = typeof profile?.name === 'string' ? profile.name.trim().slice(0, 40) : '';
   const skin = typeof profile?.skin === 'string' && /^[a-z0-9-]{1,32}$/.test(profile.skin) ? profile.skin : 'desert';
-  return { name: name || 'Rookie', skin };
+  const decals = DECALS.has(profile?.decals) ? profile.decals : 'none';
+  return { name: name || 'Rookie', skin, decals };
 }
 
 /** Simulated time is advanced only by step(seconds). No timers, network, or storage. */
@@ -50,7 +52,7 @@ export function createArena(options = {}) {
     return {
       tick,
       tanks: [...sim.tanks.values()].map(t => ({
-        id: t.id, name: t.name, skin: t.skin, bot: t.bot,
+        id: t.id, name: t.name, skin: t.skin, decals: t.decals, bot: t.bot,
         x: rounded(t.x, 100), y: rounded(t.y, 100), vx: rounded(t.vx, 10), vy: rounded(t.vy, 10),
         body: rounded(t.body, 10_000), aim: rounded(t.aim, 10_000),
         hp: t.hp, maxHp: sim.maxHealth, kills: t.kills, deaths: t.deaths, streak: t.streak,

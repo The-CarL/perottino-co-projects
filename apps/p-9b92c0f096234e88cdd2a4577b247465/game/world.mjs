@@ -88,10 +88,10 @@ export function createWorld({ config: initial = {}, seed = Math.floor(Math.rando
     }
   }
 
-  function addTank({ id, name, skin = 'bot', bot = false }) {
+  function addTank({ id, name, skin = 'bot', decals = 'none', bot = false }) {
     if (tanks.has(id)) return false;
     const tank = {
-      id, name, skin, bot, alive: false, hp: 0, respawnAt: time, brain: null, life: 0,
+      id, name, skin, decals, bot, alive: false, hp: 0, respawnAt: time, brain: null, life: 0,
       x: ARENA.width / 2, y: ARENA.height / 2, vx: 0, vy: 0,
       body: 0, aim: 0, intent: NONE(0), shieldUntil: 0, readyAt: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, shots: 0, hits: 0, damage: 0,
@@ -145,7 +145,7 @@ export function createWorld({ config: initial = {}, seed = Math.floor(Math.rando
     const id = nextShellId++;
     shells.push({
       id, owner: tank.id, ownerLife: tank.life, x: tank.x, y: tank.y, angle: tank.aim,
-      vx: Math.cos(tank.aim) * RULES.shellSpeed, vy: Math.sin(tank.aim) * RULES.shellSpeed,
+      vx: Math.cos(tank.aim) * config.shellSpeed, vy: Math.sin(tank.aim) * config.shellSpeed,
       life: RULES.shellLifetime, damage: config.shellDamage,
     });
     emit('fire', { owner: tank.id, shot: id, x: tank.x, y: tank.y, angle: tank.aim });
@@ -191,7 +191,9 @@ export function createWorld({ config: initial = {}, seed = Math.floor(Math.rando
     for (let i = 0; i < active.length; i++) {
       const tank = active[(i + start) % active.length];
       if (!tank.alive) continue;
-      const intent = tank.bot ? driveBot(tank, active, time, nav, RULES, random, config.botDifficulty) : tank.intent;
+      const intent = tank.bot
+        ? driveBot(tank, active, time, nav, RULES, random, config)
+        : tank.intent;
       const { dx, dy } = intent;
       if (dx !== 0 || dy !== 0) tank.body = turnToward(tank.body, Math.atan2(dy, dx), RULES.hullTurnSpeed * dt);
       tank.aim = tank.bot ? turnToward(tank.aim, intent.aim, RULES.turretSpeed * dt) : intent.aim;

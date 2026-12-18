@@ -3,7 +3,6 @@ export const RULES = Object.freeze({
   hullTurnSpeed: 13,
   turretSpeed: 14,
   shellRadius: 4,
-  shellSpeed: 690,
   shellLifetime: 1.35,
   shieldMs: 1350,
 });
@@ -17,6 +16,7 @@ export const configSchema = Object.freeze({
   tankSpeed: numeric(125, 300, 5),
   maxHealth: numeric(80, 160, 5),
   shellDamage: numeric(20, 50, 1),
+  shellSpeed: numeric(520, 860, 10),
   fireCooldownMs: numeric(320, 1200, 10),
   respawnMs: numeric(1000, 8000, 100),
 });
@@ -27,6 +27,7 @@ export const defaultConfig = Object.freeze({
   tankSpeed: 215,
   maxHealth: 100,
   shellDamage: 34,
+  shellSpeed: 690,
   fireCooldownMs: 580,
   respawnMs: 2100,
 });

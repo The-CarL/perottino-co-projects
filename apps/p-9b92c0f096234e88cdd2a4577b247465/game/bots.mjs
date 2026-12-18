@@ -21,9 +21,9 @@ export function makeBotState(random, now) {
 }
 
 /** Imperfect, bounded arcade opponent: reaction delay, varied pace, no shots through cover. */
-export function driveBot(tank, tanks, now, nav, rules, random, level) {
+export function driveBot(tank, tanks, now, nav, rules, random, config) {
   const bot = tank.brain;
-  const difficulty = DIFFICULTY[level];
+  const difficulty = DIFFICULTY[config.botDifficulty];
   if (now >= bot.nextThink) {
     bot.nextThink = now + difficulty.delay + random() * 0.19;
     let best = Infinity;
@@ -91,7 +91,7 @@ export function driveBot(tank, tanks, now, nav, rules, random, level) {
     }
   }
 
-  const lead = Math.min(0.65, distance / rules.shellSpeed) * difficulty.lead;
+  const lead = Math.min(0.65, distance / config.shellSpeed) * difficulty.lead;
   const aim = Math.atan2(y + target.vy * lead, x + target.vx * lead) + bot.aimOffset;
   const fire = visible && distance < difficulty.range && target.shieldUntil <= now &&
     Math.abs(angleDelta(tank.aim, aim)) < 0.125;

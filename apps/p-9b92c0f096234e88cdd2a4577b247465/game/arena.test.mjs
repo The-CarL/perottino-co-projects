@@ -15,10 +15,10 @@ const tank = (arena, id) => arena.snapshot().tanks.find(t => t.id === id);
 const near = (actual, expect, tolerance = 0.01) => assert.ok(Math.abs(actual - expect) <= tolerance, `${actual} vs ${expect}`);
 function pair(arena) {
   arena.addPlayer('one', { name: 'One', skin: 'desert' });
-  arena.addPlayer('two', { name: 'Two', skin: 'sand' });
+  arena.addPlayer('two', { name: 'Two', skin: 'sand', decals: 'stripes' });
   const one = tank(arena, 'one');
   const two = tank(arena, 'two');
-  assert.ok(Math.hypot(two.x - one.x, two.y - one.y) < RULES.shellSpeed * RULES.shellLifetime);
+  assert.ok(Math.hypot(two.x - one.x, two.y - one.y) < arena.config.shellSpeed * RULES.shellLifetime);
   assert.ok(ARENA.obstacles.every(rect => segmentRectT(one.x, one.y, two.x, two.y, rect, RULES.shellRadius) === null));
   return Math.atan2(two.y - one.y, two.x - one.x);
 }
@@ -55,17 +55,19 @@ test('finite bounded input, normalized movement, aim wrapping and expiring no-se
   let t = tank(arena, 'p1');
   assert.equal(t.name, 'Reno');
   assert.equal(t.skin, 'meridian-1');
+  assert.equal(t.decals, 'none');
   const initial = { x: t.x, y: t.y };
   assert.throws(() => arena.addPlayer('p1', {}), RangeError);
   assert.throws(() => arena.addPlayer('bot:other', {}), TypeError);
   assert.equal(arena.input('missing', {}), false);
-  assert.equal(arena.input('p1', { seq: 99, mx: 1e9, my: 1, aim: Math.PI * 8 + 0.4, fire: 1, x: 0, hp: 10000 }), true);
+  assert.equal(arena.input('p1', { seq: 99, mx: 1e9, my: 1, aim: Math.PI * 8 + 0.4, fire: 1, x: 0, hp: 10000, decals: 'chevron' }), true);
   arena.step();
   t = tank(arena, 'p1');
   near(t.x - initial.x, 215 / 30 / Math.SQRT2);
   near(t.y - initial.y, 215 / 30 / Math.SQRT2);
   near(t.aim, 0.4);
   assert.equal(t.hp, 100);
+  assert.equal(t.decals, 'none');
   assert.equal(arena.snapshot().shots.length, 0);
   arena.input('p1', { mx: NaN, my: Infinity, aim: Infinity, fire: false });
   stand(arena, 6);
@@ -78,6 +80,25 @@ test('finite bounded input, normalized movement, aim wrapping and expiring no-se
   const view = arena.snapshot(); view.tanks[0].hp = -1;
   assert.equal(tank(arena, 'p1').hp, 100);
   assert.throws(() => arena.step(Infinity), RangeError);
+});
+
+test('snapshot appearance validates each decal, keeps bot fallback and updates without a new tank', () => {
+  const arena = make({botCount: 1});
+  arena.addPlayer('painted', {name: 'Reno', skin: 'cobalt', decals: 'chevron'});
+  const spawned = tank(arena, 'painted');
+  assert.equal(spawned.decals, 'chevron');
+  assert.equal(spawned.skin, 'cobalt');
+  assert.equal(arena.snapshot().tanks.find(t => t.bot).decals, 'none');
+  for (const [decals, expected] of [['star', 'star'], ['stripes', 'stripes'], ['none', 'none'],
+    ['CHEVRON', 'none'], [['star'], 'none'], [undefined, 'none']]) {
+    arena.setProfile('painted', {name: 'Reno', skin: 'arctic', decals});
+    const updated = tank(arena, 'painted');
+    assert.equal(updated.decals, expected);
+    assert.equal(updated.skin, 'arctic');
+    assert.equal(updated.x, spawned.x);
+    assert.equal(updated.y, spawned.y);
+    assert.equal(updated.hp, spawned.hp);
+  }
 });
 
 test('hull sweeps against map, slides, cannot overlap another hull and remains in bounds', () => {
@@ -151,6 +172,7 @@ test('shield absorbs an incoming shot, intended firing drops the shooter’s shi
   assert.equal(two.respawn, 0);
   assert.ok(two.shield > 0);
   assert.equal(two.deaths, 1);
+  assert.equal(two.decals, 'stripes');
   assert.equal(arena.drainEvents().filter(e => e.type === 'respawn' && e.tank === 'two').length, 1);
 });
 
@@ -180,6 +202,32 @@ test('config schema and validation are pure, changes are atomic, live, and JSON-
   assert.equal(restored.snapshot().tanks.filter(t => t.bot).length, 4);
   arena.configure({ botCount: 0 });
   assert.deepEqual(arena.snapshot().tanks.map(t => t.id), ['a']);
+});
+
+test('shell speed is bounded and hot-applied to new shots, not silently changed in flight', () => {
+  const arena = createArena({ seed: 42, config: { botCount: 0 } });
+  assert.equal(arena.config.shellSpeed, 690, 'legacy config without shellSpeed retains original default');
+  assert.deepEqual(arena.configSchema.shellSpeed, {min: 520, max: 860, step: 10});
+  assert.throws(() => arena.validateConfig({shellSpeed: 861}, arena.config), RangeError);
+  assert.throws(() => arena.validateConfig({shellSpeed: 699}, arena.config), RangeError);
+  assert.throws(() => arena.validateConfig({shellSpeed: '800'}, arena.config), TypeError);
+  arena.addPlayer('test', {});
+  const initial = tank(arena, 'test');
+  const send = fire => arena.input('test', {mx: 0, my: 0, aim: 0, fire});
+  send(true);
+  arena.step();
+  const old = arena.snapshot().shots[0];
+  near(old.x - initial.x, 690 / 30);
+  arena.configure({shellSpeed: 800});
+  send(false);
+  arena.step();
+  near(arena.snapshot().shots.find(s => s.id === old.id).x - old.x, 690 / 30);
+  stand(arena, 18);
+  send(true);
+  arena.step();
+  const shot = arena.snapshot().shots.at(-1);
+  assert.notEqual(shot.id, old.id);
+  near(shot.x - initial.x, 800 / 30);
 });
 
 test('removal clears owned shots and a new occupant is not a clone of the departed player', () => {
