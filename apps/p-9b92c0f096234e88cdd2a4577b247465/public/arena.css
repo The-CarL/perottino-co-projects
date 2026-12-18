@@ -727,6 +727,11 @@ kbd {
   .viewport { block-size: clamp(17rem, calc(100svh - 28.5rem), 52rem); }
 }
 
+@media (orientation: portrait) and (any-pointer: coarse) and (max-height: 37rem) {
+  .viewport { block-size: clamp(12rem, calc(100svh - 20.5rem), 17rem); }
+  .match-clock > span:first-child { display: none; }
+}
+
 @media (orientation: landscape) and (any-pointer: coarse) and (max-height: 36rem) {
   .masthead { padding-block: max(.4rem, env(safe-area-inset-top)) .4rem; }
   .brand-mark { inline-size: 1.95rem; }
