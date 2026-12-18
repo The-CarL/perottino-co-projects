@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111613">
+  <meta name="description" content="Iron Meridian authorized arena operations.">
+  <title>Operations // Iron Meridian</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/admin.mjs"></script>
+</head>
+<body>
+  <header class="masthead"><a class="brand" href="/" aria-label="Iron Meridian arena"><span class="insignia" aria-hidden="true">◈</span> IRON MERIDIAN</a><a class="back" href="/">← Return to arena</a></header>
+  <main>
+    <section class="intro">
+      <p class="eyebrow"><span class="signal" aria-hidden="true"></span> COMMAND // RELAY 01</p>
+      <h1>Arena operations<span>.</span></h1>
+      <p>Inspect the live battlefield and tune the rules for every player. Accepted changes apply immediately and survive restarts.</p>
+    </section>
+    <div id="status-note" class="notice" role="status" aria-live="polite">Checking command access…</div>
+    <section id="denied" class="panel" hidden>
+      <h2>Command access required</h2>
+      <p id="denied-text">Sign in with a verified administrator account to access arena operations.</p>
+      <a class="btn" href="/">Open arena</a>
+    </section>
+    <div id="content" hidden>
+      <section class="panel" aria-labelledby="telemetry-heading">
+        <div class="panel-head"><div><p class="eyebrow">01 // Telemetry</p><h2 id="telemetry-heading">Live signal</h2></div><span id="refreshed" class="note"></span></div>
+        <dl id="telemetry" class="metrics"></dl>
+      </section>
+      <section class="panel" aria-labelledby="settings-heading">
+        <div class="panel-head"><div><p class="eyebrow">02 // Ruleset</p><h2 id="settings-heading">Battlefield settings</h2></div><span id="revision" class="note"></span></div>
+        <form id="rules"><div id="controls" class="controls"></div><div class="action"><button id="save" class="btn" type="submit" disabled>Apply live settings</button><button class="quiet" id="reset" type="button">Discard edits / refresh</button></div></form>
+      </section>
+    </div>
+  </main>
+  <footer><p>IRON MERIDIAN &nbsp; / &nbsp; OPERATIONS NETWORK</p></footer>
+</body>
+</html>
