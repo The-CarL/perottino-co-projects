@@ -169,24 +169,24 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
 
     await run('duel-death-respawn', async () => {
       need(adapter.duel, 'duel-mapping-missing');
+      need(adapter.killsBetween, 'duel-credit-observer-missing');
       const a = check(await read(d), 'duel-world-unavailable');
       const before = check(actor(a, ids.p), 'phone-actor-missing-on-desktop');
       const shooter = check(actor(a, ids.d), 'duel-shooter-missing');
-      const creditedBefore = adapter.killsBetween?.(d, ids.d, ids.p);
+      const creditedBefore = adapter.killsBetween(d, ids.d, ids.p);
       check(before.alive && shooter.alive, 'duel-actor-not-in-live-state');
       // The adapter must only use normal inputs against these two synthetic guests.
       // Install the observer before firing to catch a short death window.
       const observation = until(async () => {
         const now = await fromPeer(d, ids.p);
-        return now && ((!now.alive && now.life === before.life) || (now.alive && now.life > before.life));
-      }, 'no-observed-death-or-new-life', { ms: 20_000 }).then(() => true, () => false);
+        return now && !now.alive && now.life >= before.life &&
+          adapter.killsBetween(d, ids.d, ids.p) > creditedBefore;
+      }, 'no-observed-credited-death', { ms: 20_000, every: 30 }).then(() => true, () => false);
       await adapter.duel(d, p);
-      check(await observation, 'no-observed-death-or-new-life');
+      check(await observation, 'no-observed-credited-death');
       await until(async () => {
         const [a, b] = await pair();
-        const credited = creditedBefore === undefined ? actor(a ?? { actors: [] }, ids.d)?.frags > shooter.frags :
-          adapter.killsBetween(d, ids.d, ids.p) > creditedBefore;
-        return a?.connected && b?.connected && b.self === ids.p && credited &&
+        return a?.connected && b?.connected && b.self === ids.p &&
           [actor(a, ids.p), actor(b, ids.p)].every((now) => now?.alive && now.hp > 0 && now.life > before.life);
       }, 'guest-respawn-not-seen-on-both', { ms: 12_000 });
     });
@@ -203,7 +203,7 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
         await adapter.enterGuest(temp, 'reconnect');
         const before = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.active && linked(a, b) && a;
+          return gate.active && linked(a, b) && [a, b];
         }, 'reconnect-guest-not-linked');
         let navigations = 0;
         temp.on('framenavigated', (frame) => { if (frame === temp.mainFrame()) navigations++; });
@@ -215,10 +215,13 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
           signalled = await until(async () => adapter.reconnecting ? adapter.reconnecting(temp) : (await read(temp))?.connected === false,
             'disconnect-not-signalled', { ms: 5_000 }).catch(() => false);
           await sleep(1_250);
+          const peer = await read(p);
+          check(peer?.connected && peer.self === before[1].self && peer.world === before[1].world && peer.tick > before[1].tick,
+            'control-peer-did-not-stay-connected');
         } finally { gate.restore(); }
         const resumed = await until(async () => {
           const [a, b] = await Promise.all([read(temp), read(p)]);
-          return gate.attempts > actions && linked(a, b) && a.world === before.world && a.tick > before.tick && a;
+          return gate.attempts > actions && linked(a, b) && a.world === before[0].world && a.tick > before[0].tick && a;
         }, 'automatic-live-rejoin-failed', { ms: 15_000 });
         check(navigations === 0, 'reconnect-required-navigation');
         check(signalled, 'disconnect-not-signalled');
@@ -228,7 +231,8 @@ async function exercise(browser, r, cfg, adapter, desktop, phone) {
           const now = await fromPeer(p, resumed.self);
           return now && now.alive && distance(pose, now) >= moveMin;
         }, 'reconnected-movement-not-seen');
-        return { msFromDropToVerifiedPlay: Math.round(performance.now() - start), sameGuestActor: resumed.self === before.self };
+        return { msFromDropToVerifiedPlay: Math.round(performance.now() - start), sameGuestActor: resumed.self === before[0].self,
+          visibleDisconnectChecked: typeof adapter.reconnecting === 'function' };
       } finally { await context.close(); }
     });
 

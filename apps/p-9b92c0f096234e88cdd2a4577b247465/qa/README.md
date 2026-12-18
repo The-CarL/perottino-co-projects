@@ -17,6 +17,8 @@ node journey.mjs --adapter ./wire.mjs --expect-sha EXPECTED_FULL_40_HEX_SHA --ou
 
 On a worker with Playwright and Chromium preinstalled, set `QA_PLAYWRIGHT_MODULE=/app/node_modules/playwright-core QA_CHROMIUM=/usr/bin/chromium-headless-shell`. Supply the expected SHA independently from the release handoff, not from the `/version` response being tested. With no adapter/SHA the runner only checks navigation/layout and leaves gameplay blocked. It exits 1 if an automated check fails, 2 if no check fails but automated checks are blocked, or 0 if all automated checks pass. Manual gates are always marked blocked in this automated output until separately evidenced. Using `--mode integration --origin http://127.0.0.1:8080` or a verified integration HTTPS origin records integration, not live evidence. `--mode fixture` restricts the browser target to loopback and marks synthetic evidence separately. Do not run against a busy public match when a controlled test window is needed; no load testing.
 
+The optional Chromium fixture tests check that a wrong revision or empty canvas cannot be mistaken for a game and verify the isolated reconnect instrumentation against a loopback WebSocket. Their movement/reconnect outcomes validate the runner, not Iron Meridian.
+
 ## What the browser cases prove
 
 | Case | Positive evidence required |
@@ -26,8 +28,8 @@ On a worker with Playwright and Chromium preinstalled, set `QA_PLAYWRIGHT_MODULE
 | Guest coexistence | Different guest identities in independent contexts, each seeing the other's live actor. A static arena map key is not proof of shared presence. |
 | Desktop | Phone observes desktop translation; independently rotated idle turret without drift; turret rotation combined with translation; and a projectile attributed to that actor. Inputs are browser keyboard/mouse. |
 | Phone | Desktop observes phone translation, aim rotation and an attributed shot after a real overlapping Chromium touch gesture, not a desktop click simulation. |
-| Combat | Exact synthetic guest A credited with synthetic guest B's death, then B alive with health on both clients. Confirm actionable control and combat readability manually. |
-| Reconnect | One extra desktop guest connection transparently forwarded, then only that client's socket cut and restored. It reconnects without a document navigation, receives fresh shared state, and can again move in the phone's view. Report whether the same guest actor survives. The wire-only adapter can detect transport state, not a visible reconnect message. |
+| Combat | Observe synthetic guest B down while the server attributes the kill to synthetic guest A, then B alive with health on both clients. Confirm actionable control and combat readability manually. |
+| Reconnect | One extra desktop guest connection transparently forwarded, then only that client's socket cut and restored while the phone keeps receiving world ticks. The desktop reconnects without a document navigation, receives fresh shared state, and can again move in the phone's view. Report whether the same guest actor survives and whether the disconnect notice was checked. The wire-only adapter can detect transport state, not a visible reconnect message. |
 | Frame pacing | 2s foreground `requestAnimationFrame` samples on each viewport. Report p50/p95/worst interval and >50ms hitches; cadence is diagnostic, not a GPU benchmark or a verdict. |
 | Anonymous admin boundary | Fresh guest `/api/admin` read gets explicit 401/403; no config data printed, no mutation. This does not verify user/admin authorization or write protection. |
 
