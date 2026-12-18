@@ -1149,7 +1149,7 @@ def smoke_endpoint(dial, revision):
         if fetch('/api/admin', cookie=guest)[0] not in (401, 403):
             raise RuntimeError('Guest could access the protected admin API')
 
-    def ws(origin):
+    def ws(origin, cookie=''):
         def send_frame(raw, opcode, data):
             if len(data) > 125:
                 raise RuntimeError('Smoke frame too large')
@@ -1173,10 +1173,11 @@ def smoke_endpoint(dial, revision):
 
         with conn() as raw:
             key = base64.b64encode(os.urandom(16)).decode('ascii')
-            cookie_header = f'Cookie: {guest}\r\n' if origin == ORIGIN and guest else ''
+            cookie_header = f'Cookie: {cookie}\r\n' if cookie else ''
+            origin_header = f'Origin: {origin}\r\n' if origin is not None else ''
             raw.sendall((f'GET /ws HTTP/1.1\r\nHost: {HOST}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                         f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n'
-                         f'{cookie_header}\r\n').encode('ascii'))
+                         f'Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n'
+                         f'{origin_header}{cookie_header}\r\n').encode('ascii'))
             r = http.client.HTTPResponse(raw)
             r.begin()
             if r.status == 101:
@@ -1224,7 +1225,13 @@ def smoke_endpoint(dial, revision):
               'expected_origin_ws': good, 'wrong_origin_ws': bad,
               'gameplay_transport': 'welcome/snapshot/pong' if prod else 'labeled probe frame'}
     if prod:
-        checks.update(guest_cookie='secure/httponly/host-only', guest_admin='denied')
+        missing_origin = ws(None)
+        with_cookie = ws(ORIGIN, cookie=guest)
+        if missing_origin != 403 or with_cookie != 101:
+            raise RuntimeError(f'Production WebSocket contract failed (missing origin {missing_origin}, '
+                               f'guest session cookie {with_cookie})')
+        checks.update(guest_cookie='secure/httponly/host-only', guest_admin='denied',
+                      anonymous_ws=good, guest_cookie_ws=with_cookie, missing_origin_ws=missing_origin)
     print(json.dumps(checks), flush=True)
     return checks
 
