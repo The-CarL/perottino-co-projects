@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#141612">
+  <meta name="description" content="Iron Meridian — a multiplayer arena.">
+  <title>Iron Meridian · Cinder Relay</title>
+  <link rel="icon" type="image/svg+xml" href="./meridian.svg">
+  <link rel="stylesheet" href="./arena.css">
+  <script type="module" src="./arena.mjs"></script>
+</head>
+<body>
+  <div id="shell" class="shell">
+    <header class="masthead">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <path d="M1 1h37l9 9v37H10l-9-9z" stroke="currentColor"/>
+          <path d="M12 32V17h4v15zm8 0V17h4l3.5 6 3.5-6h5v15h-4V23l-4.5 7-3.5-6v8z" fill="currentColor"/>
+          <path d="M6 12V6h6m24 36h6v-6M23 6h2m-2 36h2" stroke="currentColor" opacity=".55"/>
+        </svg>
+        <div class="brand-type">
+          <h1>Iron Meridian</h1>
+          <p><span>Frontier relay network</span><span class="brand-sep">/</span> Multiplayer arena</p>
+        </div>
+      </div>
+      <a class="account-link" href="/account.html">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" aria-hidden="true">
+          <circle cx="10" cy="6.5" r="2.75"/>
+          <path d="M4 17v-1a6 6 0 0 1 12 0v1z"/>
+        </svg>
+        Account
+        <span aria-hidden="true">↗</span>
+      </a>
+    </header>
+
+    <main class="workspace" aria-label="Arena and match telemetry">
+      <div class="index-strip">
+        <span class="index-tab"><span aria-hidden="true">01</span> Arena</span>
+        <span class="index-rule" aria-hidden="true"></span>
+        <div class="signal">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
+            <path d="M2 13v-3m4 3V7m4 6V4m4 9V1"/>
+          </svg>
+          <span class="signal-key">Connection</span>
+          <span id="connection" role="status">Acquiring signal</span>
+          <span class="latency"><span>Latency</span> <span id="latency">—</span></span>
+        </div>
+      </div>
+
+      <div class="arena-layout">
+        <section class="arena-deck" aria-labelledby="viewport-heading">
+          <div class="view-bar">
+            <h2 id="viewport-heading">Cinder Relay</h2>
+            <span id="status-label" role="status">—</span>
+            <div class="match-clock"><span>Session time</span> <span id="match-time">—</span></div>
+          </div>
+
+          <div class="playfield">
+            <div class="viewport">
+              <canvas id="arena" tabindex="0" aria-label="Arena playfield" aria-describedby="gameplay-hint">The arena requires canvas support.</canvas>
+              <div id="world-labels" aria-hidden="true"></div>
+              <div class="field-film" aria-hidden="true"></div>
+              <div class="view-corners" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+              <div class="field-index" aria-hidden="true"><span>MERIDIAN CONTROL</span><strong>CR–07</strong></div>
+              <div id="deploy-callout" hidden>
+                <div role="status">
+                  <p id="deploy-title">Acquiring relay</p>
+                  <p id="deploy-note">Preparing Cinder Relay…</p>
+                </div>
+                <button type="button" id="rejoin-button" hidden>Rejoin</button>
+              </div>
+            </div>
+
+            <div class="touch-console" role="group" aria-label="Touch controls">
+              <div class="stick-control">
+                <div id="drive-pad" class="stick-pad" aria-hidden="true"><span class="stick-knob"></span></div>
+                <span>Drive</span>
+              </div>
+              <div class="fire-control">
+                <button type="button" id="fire-button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true">
+                    <circle cx="12" cy="12" r="7"/>
+                    <path d="M12 2v5m0 10v5M2 12h5m10 0h5"/>
+                    <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/>
+                  </svg>
+                  Fire
+                </button>
+              </div>
+              <div class="stick-control">
+                <div id="aim-pad" class="stick-pad" aria-hidden="true"><span class="stick-knob"></span></div>
+                <span>Aim + fire</span>
+              </div>
+            </div>
+          </div>
+
+          <dl class="telemetry" aria-label="Player telemetry">
+            <div class="telemetry-cell identity-cell">
+              <dt>Callsign</dt>
+              <dd id="callsign">—</dd>
+            </div>
+            <div class="telemetry-cell integrity-cell">
+              <dt>Hull integrity</dt>
+              <dd class="integrity-value">
+                <span id="hp-text">—</span>
+                <span class="hp-track" aria-hidden="true"><span id="hp-fill"></span></span>
+              </dd>
+            </div>
+            <div class="telemetry-cell counter-cell">
+              <dt>Kills</dt>
+              <dd id="kill-count">—</dd>
+            </div>
+            <div class="telemetry-cell counter-cell">
+              <dt>Deaths</dt>
+              <dd id="death-count">—</dd>
+            </div>
+          </dl>
+
+          <div class="command-bar" role="group" aria-label="Arena commands">
+            <button type="button" id="score-button" aria-haspopup="dialog" aria-controls="score-panel">Scoreboard</button>
+            <button type="button" id="controls-button" aria-haspopup="dialog" aria-controls="controls-panel">Controls</button>
+            <button type="button" id="sound-button"><span data-sound-label>Sound</span></button>
+          </div>
+          <p class="sr-only" id="gameplay-hint">Move with WASD or the arrow keys, aim with the pointer, and fire by clicking or pressing F or Space. On touchscreens, use the Drive pad to move. Drag Aim + fire to turn and shoot, or press Fire to shoot in the current direction.</p>
+        </section>
+
+        <aside class="side-rail" aria-label="Match information">
+          <section class="rail-panel map-panel" aria-labelledby="map-heading">
+            <div class="rail-heading">
+              <h2 id="map-heading">Minimap</h2>
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden="true">
+                <path d="M9 1v4m0 8v4M1 9h4m8 0h4M6 6h6v6H6z"/>
+              </svg>
+            </div>
+            <div class="map-mount">
+              <canvas id="minimap" width="256" height="256" aria-label="Live arena minimap"></canvas>
+            </div>
+          </section>
+
+          <section class="rail-panel roster-panel" aria-labelledby="roster-heading">
+            <div class="rail-heading">
+              <h2 id="roster-heading">Roster</h2>
+              <span class="rail-code">Online <span id="online-count">—</span></span>
+            </div>
+            <ul id="roster" class="data-list"></ul>
+          </section>
+
+          <section class="rail-panel feed-panel" aria-labelledby="feed-heading">
+            <div class="rail-heading">
+              <h2 id="feed-heading">Match feed</h2>
+              <svg viewBox="0 0 18 18" fill="none" stroke="currentColor" aria-hidden="true">
+                <path d="M1 9h4l2-4 3.5 8 2.5-4H17"/>
+              </svg>
+            </div>
+            <ul id="feed" class="data-list"></ul>
+          </section>
+        </aside>
+      </div>
+
+      <footer class="footer-strip">
+        <span class="footer-id">Iron Meridian <span aria-hidden="true">/</span> Arena</span>
+        <p class="keyboard-hints">
+          <span><kbd>WASD</kbd> Drive</span>
+          <span><kbd>Pointer</kbd> Aim</span>
+          <span><kbd>Click</kbd> Fire</span>
+          <span><kbd>Tab</kbd> Score</span>
+          <span><kbd>M</kbd> Sound</span>
+        </p>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="score-panel" class="console-dialog" aria-labelledby="score-heading">
+    <header class="dialog-header">
+      <div><p class="dialog-kicker">Match telemetry</p><h2 id="score-heading">Scoreboard</h2></div>
+      <form method="dialog"><button type="submit" class="dialog-close">Close</button></form>
+    </header>
+    <div class="score-scroll">
+      <table class="score-table" aria-labelledby="score-heading">
+        <thead>
+          <tr>
+            <th scope="col">Rank</th>
+            <th scope="col">Callsign</th>
+            <th scope="col">Type</th>
+            <th scope="col">Kills</th>
+            <th scope="col">Deaths</th>
+          </tr>
+        </thead>
+        <tbody id="score-list"></tbody>
+      </table>
+    </div>
+  </dialog>
+
+  <dialog id="controls-panel" class="console-dialog" aria-labelledby="controls-heading">
+    <header class="dialog-header">
+      <div><p class="dialog-kicker">Input reference</p><h2 id="controls-heading">Controls</h2></div>
+      <form method="dialog"><button type="submit" class="dialog-close">Close</button></form>
+    </header>
+    <dl class="binding-list">
+      <div><dt>Drive</dt><dd><kbd>WASD</kbd> or <kbd>Arrow keys</kbd></dd></div>
+      <div><dt>Aim</dt><dd><kbd>Pointer</kbd></dd></div>
+      <div><dt>Fire</dt><dd><kbd>Click</kbd>, <kbd>F</kbd> or <kbd>Space</kbd></dd></div>
+      <div><dt>Scoreboard</dt><dd><kbd>Tab</kbd></dd></div>
+      <div><dt>Toggle sound</dt><dd><kbd>M</kbd></dd></div>
+    </dl>
+    <p class="touch-note">Touch: steer with Drive. Drag Aim + fire to turn the turret and shoot. Release to stop firing; the turret holds its aim. Fire shoots in the current direction.</p>
+  </dialog>
+</body>
+</html>
