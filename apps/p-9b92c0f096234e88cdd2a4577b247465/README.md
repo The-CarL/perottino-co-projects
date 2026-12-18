@@ -2,6 +2,8 @@
 
 A real-time browser tank arena set in a stranded industrial relay outpost. Open the arena URL to play as a guest; accounts are optional. All clients in this deployment see the same authoritative battlefield. This repository contains the engineering and deployment sources, not generated secrets or user data.
 
+[Play Iron Meridian](https://game.apps.co.carloperottino.com) · [First-release verification and limits](./RELEASE.md) · [Operations runbook](./infra/RUNBOOK.md)
+
 ## Play
 
 - Desktop: move with **WASD** or arrow keys; aim with the pointer and fire with the primary button.
