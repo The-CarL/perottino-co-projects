@@ -175,7 +175,7 @@ test('authoritative checkpoints are idempotent and racing claim preserves guest 
   assert.equal(account.career.seconds,65);
   assert.equal(account.career.damage,90);
   assert.equal(account.career.rank,'Vanguard');
-  assert.deepEqual(account.career.achievements,['first-sortie','ace']);
+  assert.deepEqual(account.career.achievements,['first-sortie','first-knockout','ace']);
   assert.equal(await oldClient.read(),null);
   assert.equal((await oldClient.send('profile',second)).status,401);
   await identity.recordMatch(guest.playerId,{matchId:'server-3',deaths:1});

@@ -70,8 +70,8 @@ export function careerView(row) {
   const progress = mergeProgress(row);
   const { matches, wins, kills, seconds, score } = progress;
   const achievements = [
-    [matches >= 1 || seconds >= 60, 'first-sortie'], [wins >= 1, 'first-win'], [kills >= 10, 'ace'],
-    [matches >= 25 || seconds >= 3600, 'veteran'], [wins >= 25, 'iron-meridian'],
+    [matches >= 1 || seconds >= 60, 'first-sortie'], [kills >= 1, 'first-knockout'], [kills >= 10, 'ace'],
+    [matches >= 25 || seconds >= 3600, 'veteran'], [kills >= 50 || wins >= 25, 'iron-meridian'],
   ].filter(([unlocked]) => unlocked).map(([, id]) => id);
   const rank = wins >= 25 || score >= 25000 || kills >= 200 ? 'Commander'
     : score >= 7500 || kills >= 50 ? 'Veteran' : score >= 2000 || kills >= 10 ? 'Vanguard'

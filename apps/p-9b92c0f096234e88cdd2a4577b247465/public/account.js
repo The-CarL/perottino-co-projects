@@ -6,10 +6,10 @@
   const decals = ['none', 'chevron', 'star', 'stripes'];
   const medals = [
     ['first-sortie', 'First Sortie', 'Play for 1 minute or complete 1 sortie', ['seconds', 60], ['matches', 1]],
-    ['first-win', 'First Win', 'Win 1 match', ['wins', 1]],
+    ['first-knockout', 'First Knockout', 'Record 1 kill', ['kills', 1]],
     ['ace', 'Ace', 'Record 10 kills', ['kills', 10]],
     ['veteran', 'Veteran', 'Play for 1 hour or complete 25 sorties', ['seconds', 3600], ['matches', 25]],
-    ['iron-meridian', 'Iron Meridian', 'Win 25 matches', ['wins', 25]],
+    ['iron-meridian', 'Iron Meridian', 'Record 50 kills or win 25 matches', ['kills', 50], ['wins', 25]],
   ];
   const stats = ['matches', 'wins', 'kills', 'deaths', 'damage', 'score', 'seconds'];
   const profileFields = ['displayName', 'paint', 'decals', 'reduceMotion'];
@@ -114,7 +114,7 @@
           </section>
           <section data-im-panel="career" hidden>
             <p class="im-intro">Current rank <strong class="im-inline-rank" data-im-rank></strong></p>
-            <dl class="im-stats">${stats.map((key) => `<div${key === 'seconds' ? ' class="im-time"' : ''}><dt>${key === 'seconds' ? 'Play time' : pretty(key)}</dt><dd data-im-stat="${key}"></dd></div>`).join('')}</dl>
+            <dl class="im-stats">${stats.map((key) => `<div${key === 'seconds' ? ' class="im-time"' : ''}><dt>${key === 'seconds' ? 'Play time' : key === 'matches' ? 'Sorties' : pretty(key)}</dt><dd data-im-stat="${key}"></dd></div>`).join('')}</dl>
             <h3 class="im-medal-title">Achievements <span data-im-count></span></h3>
             <ul class="im-medals">${medals.map(([id, name, threshold, , alternative], index) => `<li data-im-medal="${id}">
               <span class="im-medal-mark" aria-hidden="true">${String(index + 1).padStart(2, '0')}</span>
@@ -316,7 +316,11 @@
     $('[data-im-kind]').dataset.kind = kind;
     $('[data-im-name]').textContent = profile.displayName || (kind === 'guest' ? 'Guest' : 'Operator');
     dialog.querySelectorAll('[data-im-rank]').forEach((el) => { el.textContent = career.rank ? pretty(career.rank) : 'Not assigned'; });
-    for (const key of stats) $(`[data-im-stat="${key}"]`).textContent = key === 'seconds' ? duration(career[key]) : fmt.format(career[key]);
+    for (const key of stats) {
+      const stat = $(`[data-im-stat="${key}"]`);
+      stat.textContent = key === 'seconds' ? duration(career[key]) : fmt.format(career[key]);
+      stat.parentElement.hidden = (key === 'matches' || key === 'wins') && career[key] === 0;
+    }
     const unlocked = new Set(career.achievements);
     $('[data-im-count]').textContent = `${medals.filter(([id]) => unlocked.has(id)).length} / ${medals.length} unlocked`;
     for (const [id, , , [key, goal], alternative] of medals) {
@@ -330,8 +334,9 @@
         const otherProgress = Math.min(otherGoal, Math.max(0, career[otherKey]));
         bar.max = 1;
         bar.value = Math.max(progress / goal, otherProgress / otherGoal);
-        row.querySelector('.im-medal-counts').textContent =
-          `${duration(progress)} / ${duration(goal)} · ${fmt.format(otherProgress)} / ${otherGoal} ${otherGoal === 1 ? 'sortie' : 'sorties'}`;
+        const target = (field, value, max) => field === 'seconds' ? `${duration(value)} / ${duration(max)}`
+          : `${fmt.format(value)} / ${fmt.format(max)} ${field === 'matches' ? (max === 1 ? 'sortie' : 'sorties') : field}`;
+        row.querySelector('.im-medal-counts').textContent = `${target(key, progress, goal)} · ${target(otherKey, otherProgress, otherGoal)}`;
       } else {
         bar.max = goal;
         bar.value = progress;

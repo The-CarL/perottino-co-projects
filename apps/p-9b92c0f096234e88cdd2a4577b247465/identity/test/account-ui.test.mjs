@@ -117,7 +117,7 @@ test('guest recovery, responsive keyboard dialog, and time-or-sortie achievement
   assert.match(await first.innerText(), /Unlocked/);
   assert.match(await veteran.innerText(), /Unlocked/);
   await shown('1h 1m 1s');
-  current = guest({seconds: 12, matches: 25, wins: 1, kills: 10, achievements: ['first-sortie', 'first-win', 'ace', 'veteran']});
+  current = guest({seconds: 12, matches: 25, wins: 1, kills: 10, achievements: ['first-sortie', 'first-knockout', 'ace', 'veteran']});
   await page.evaluate(() => window.ironAccount.refresh());
   assert.match(await veteran.innerText(), /12s \/ 1h.*25 \/ 25 sorties.*Unlocked/s);
   await shown('4 / 5 unlocked');
