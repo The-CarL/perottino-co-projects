@@ -67,7 +67,7 @@ export function driveBot(tank, tanks, now, nav, rules, random, config) {
       dx = ux * radial - uy * 0.66 * bot.turn;
       dy = uy * radial + ux * 0.66 * bot.turn;
     }
-  } else if (nav.clear(tank.x, tank.y, target.x, target.y, rules.hullRadius)) {
+  } else if (nav.hullClear(tank.x, tank.y, target.x, target.y)) {
     dx = ux;
     dy = uy;
   } else {
@@ -77,7 +77,7 @@ export function driveBot(tank, tanks, now, nav, rules, random, config) {
     while (i < bot.path.length && Math.hypot(bot.path[i].x - tank.x, bot.path[i].y - tank.y) < 6) i++;
     for (let j = bot.path.length - 1; j > i; j--) {
       const p = bot.path[j];
-      if (nav.clear(tank.x, tank.y, p.x, p.y, rules.hullRadius + 2)) {
+      if (nav.hullClear(tank.x, tank.y, p.x, p.y, rules.hullRadius + 2)) {
         i = j;
         break;
       }

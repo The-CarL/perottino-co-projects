@@ -79,3 +79,20 @@ export function circleIntersectsRect(cx, cy, r, rect) {
   const y = clamp(cy, rect.y, rect.y + rect.h);
   return Math.hypot(cx - x, cy - y) <= r;
 }
+
+/** Is a swept radius-r circle blocked by this rectangle? Inclusive contact. */
+export function segmentIntersectsRoundedRect(x0, y0, x1, y1, rect, r) {
+  const boxEntry = segmentRectT(x0, y0, x1, y1, rect, r);
+  if (boxEntry === null) return false;
+  const { x, y, w, h } = rect;
+  const px = x0 + (x1 - x0) * boxEntry;
+  const py = y0 + (y1 - y0) * boxEntry;
+  if ((px >= x && px <= x + w) || (py >= y && py <= y + h)) return true;
+  // Only broad-phase hits entering at a square corner need the exact pass.
+  return segmentRectT(x0, y0, x1, y1, { x: x - r, y, w: w + 2 * r, h }) !== null ||
+    segmentRectT(x0, y0, x1, y1, { x, y: y - r, w, h: h + 2 * r }) !== null ||
+    segmentCircleT(x0, y0, x1, y1, x, y, r) !== null ||
+    segmentCircleT(x0, y0, x1, y1, x + w, y, r) !== null ||
+    segmentCircleT(x0, y0, x1, y1, x, y + h, r) !== null ||
+    segmentCircleT(x0, y0, x1, y1, x + w, y + h, r) !== null;
+}

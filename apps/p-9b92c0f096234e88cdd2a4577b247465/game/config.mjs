@@ -4,7 +4,9 @@ export const RULES = Object.freeze({
   turretSpeed: 14,
   shellRadius: 4,
   shellLifetime: 1.35,
-  shieldMs: 1350,
+  entryShieldMs: 3000,
+  respawnShieldMs: 1750,
+  botShieldMs: 1350,
 });
 
 const numeric = (min, max, step) => Object.freeze({ min, max, step });

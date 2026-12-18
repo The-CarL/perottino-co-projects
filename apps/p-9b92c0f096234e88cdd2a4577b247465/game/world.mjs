@@ -61,10 +61,12 @@ export function createWorld({ config: initial = {}, seed = Math.floor(Math.rando
     for (const p of SPAWN_PADS) consider(p);
     if (!here) for (const p of fallbackPads) consider(p);
     if (!here) return false;
+    const graceMs = tank.bot ? RULES.botShieldMs : tank.life === 0 ? RULES.entryShieldMs : RULES.respawnShieldMs;
     const angle = Math.atan2(ARENA.height / 2 - here.y, ARENA.width / 2 - here.x);
     Object.assign(tank, {
       x: here.x, y: here.y, vx: 0, vy: 0, body: angle, aim: angle, alive: true,
-      hp: config.maxHealth, shieldUntil: time + RULES.shieldMs / 1000, respawnAt: 0, life: tank.life + 1,
+      hp: config.maxHealth, shieldUntil: time + graceMs / 1000, respawnAt: 0, life: tank.life + 1,
+      spawnPad: here,
       readyAt: time + (tank.bot ? 0.42 + random() * 0.28 : 0), intent: NONE(angle),
       brain: tank.bot ? makeBotState(random, time) : null,
     });
@@ -80,7 +82,8 @@ export function createWorld({ config: initial = {}, seed = Math.floor(Math.rando
         nearest = Math.min(nearest, d);
         if (d < 510 && nav.clear(p.x, p.y, other.x, other.y, RULES.shellRadius)) exposed++;
       }
-      const score = Math.min(nearest, 730) - 135 * exposed + random() * 90;
+      const recent = !tank.bot && p === tank.spawnPad ? 120 : 0;
+      const score = Math.min(nearest, 730) - 135 * exposed - recent + random() * 90;
       if (score > bestScore) {
         bestScore = score;
         here = p;

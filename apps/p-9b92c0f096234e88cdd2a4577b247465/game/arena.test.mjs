@@ -4,9 +4,10 @@ import { createArena } from './arena.mjs';
 import { RULES } from './config.mjs';
 import { ARENA, SPAWN_PADS } from './terrain.mjs';
 import { makeNavigation } from './navigation.mjs';
-import { segmentRectT } from './geometry.mjs';
+import { circleIntersectsRect, segmentRectT } from './geometry.mjs';
 import { moveHull } from './movement.mjs';
 import { sweepShell } from './projectiles.mjs';
+import { createWorld } from './world.mjs';
 
 const roundTrip = value => JSON.parse(JSON.stringify(value));
 const make = (config = {}) => createArena({ seed: 2, config: { botCount: 0, ...config } });
@@ -119,6 +120,21 @@ test('hull sweeps against map, slides, cannot overlap another hull and remains i
   assert.deepEqual([a.x, a.y], [190, 10]);
 });
 
+test('circular hull clears a diagonal corner without slipping through solid cover', () => {
+  const rect = {x: 96, y: 60, w: 13, h: 60};
+  const arena = {width: 200, height: 160, obstacles: [rect]};
+  const a = {x: 75, y: 52, alive: true};
+  moveHull(a, 80, 0, 10, arena, [a]);
+  near(a.x, 89.98);
+  assert.ok(!circleIntersectsRect(a.x, a.y, 10, rect), 'outside rounded corner');
+  assert.deepEqual(makeNavigation(arena, 10).route(a.x, a.y, 75, 46), [{x:75,y:46}],
+    'bots can exit rounded contact instead of getting stranded in the old square');
+  moveHull(a, 0, -3, 10, arena, [a]);
+  moveHull(a, 80, 0, 10, arena, [a]);
+  near(a.x, 169.98);
+  assert.equal(a.y, 49);
+});
+
 test('swept projectile picks first tank or cover, never shooter, behind-cover target or beyond world', () => {
   const arena = { width: 400, height: 200, obstacles: [{ x: 210, y: 20, w: 1, h: 110 }] };
   const shot = {x: 60, y: 75, vx: 300, vy: 0, owner: 'owner'};
@@ -138,6 +154,7 @@ test('swept projectile picks first tank or cover, never shooter, behind-cover ta
 test('shield absorbs an incoming shot, intended firing drops the shooter’s shield, hit/death/respawn score exactly once', () => {
   const arena = make();
   const aim = pair(arena);
+  assert.equal(tank(arena, 'one').shield, 3);
   const fire = value => arena.input('one', { mx: 0, my: 0, aim, fire: value });
   fire(true);
   arena.step();
@@ -147,7 +164,8 @@ test('shield absorbs an incoming shot, intended firing drops the shooter’s shi
   stand(arena, 38);
   assert.ok(arena.drainEvents().some(e => e.type === 'shield' && e.target === 'two'));
   assert.equal(tank(arena, 'two').hp, 100);
-  stand(arena, 3);
+  assert.ok(tank(arena, 'two').shield > 1.5, 'idle entrant has a useful sorting-out window');
+  stand(arena, Math.ceil(tank(arena, 'two').shield * 30) + 1);
   fire(true);
   // Wait just through the third impact, not the victim's respawn.
   stand(arena, 75);
@@ -170,10 +188,25 @@ test('shield absorbs an incoming shot, intended firing drops the shooter’s shi
   two = tank(arena, 'two');
   assert.equal(two.hp, 100);
   assert.equal(two.respawn, 0);
-  assert.ok(two.shield > 0);
+  assert.ok(two.shield > 1.65 && two.shield <= 1.75);
   assert.equal(two.deaths, 1);
   assert.equal(two.decals, 'stripes');
   assert.equal(arena.drainEvents().filter(e => e.type === 'respawn' && e.tank === 'two').length, 1);
+});
+
+test('an unobstructed human re-entry avoids the prior pad and bot grace stays short', () => {
+  const world = createWorld({ seed: 36, config: {botCount: 1} });
+  assert.equal([...world.tanks.values()][0].shieldUntil, 1.35);
+  world.setConfig({botCount: 0});
+  world.addTank({id: 'player', name: 'Rookie'});
+  const t = world.tanks.get('player');
+  const before = {x: t.x, y: t.y};
+  t.alive = false;
+  t.hp = 0;
+  world.step();
+  assert.ok(t.alive);
+  assert.notDeepEqual({x: t.x, y: t.y}, before);
+  near(t.shieldUntil - world.time, 1.75, 1e-6);
 });
 
 test('config schema and validation are pure, changes are atomic, live, and JSON-restorable', () => {
@@ -268,7 +301,7 @@ test('six seeded opponents navigate, fire, exchange scores, and rejoin without h
       const t = live[j];
       assert.ok(t.x >= RULES.hullRadius && t.x <= a.world.width - RULES.hullRadius);
       assert.ok(t.y >= RULES.hullRadius && t.y <= a.world.height - RULES.hullRadius);
-      assert.ok(ARENA.obstacles.every(o => segmentRectT(t.x, t.y, t.x, t.y, o, RULES.hullRadius) === null));
+      assert.ok(ARENA.obstacles.every(o => !circleIntersectsRect(t.x, t.y, RULES.hullRadius - 0.015, o)));
       for (const other of live.slice(j + 1)) assert.ok(Math.hypot(other.x - t.x, other.y - t.y) >= RULES.hullRadius * 2 - 0.015);
     }
   }
