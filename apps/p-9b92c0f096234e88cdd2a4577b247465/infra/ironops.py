@@ -810,6 +810,7 @@ class Project:
                 isinstance(x, dict) and x['origin'] == ORIGIN and x['sha'] == revision['sha']
                 and x['revision'] == revision['arn'] and x['publicDns'] is public
                 and timedelta(seconds=-10) <= age <= timedelta(hours=1)
+                and x['automaticNonAdminGuestBootstrap'] is True
                 and x['desktopAndMobileTwoGuestsInSameArena'] is True and x['renderedCanvas'] is True
                 and x['desktopInputMovedAuthoritativeTank'] is True and x['uncaughtClientExceptions'] == 0
             )

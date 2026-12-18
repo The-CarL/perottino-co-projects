@@ -64,8 +64,17 @@ try {
         } catch { /* non-JSON frames */ }
       });
     });
-    const response = await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+    const [session, response] = await Promise.all([
+      page.waitForResponse(r => r.url() === `${origin}/api/identity/session` && r.request().method() === 'GET',
+        { timeout: 25_000 }),
+      page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 25_000 }),
+    ]);
     assert.equal(response.status(), 200, 'Fresh browser game document');
+    assert.equal(session.status(), 200, 'Automatic same-origin session bootstrap');
+    const guest = await session.json();
+    assert(guest?.kind === 'guest' && guest?.isAdmin === false, 'Fresh context bootstraps a non-admin guest');
+    assert((await context.cookies(origin)).some(c => c.name === '__Host-iron_session' && c.domain === host &&
+      c.path === '/' && c.secure && c.httpOnly), 'Browser stored a host-only Secure HttpOnly guest session');
     // The page's fetch uses the Chromium resolver override in pre-DNS mode;
     // Playwright's Node APIRequestContext would resolve against public DNS instead.
     const v = await page.evaluate(async () => {
@@ -110,7 +119,8 @@ try {
   }
   assert(clients.every(c => c.errors === 0), 'No uncaught exceptions during play and recovery');
   console.log(JSON.stringify({ origin, sha, revision: state.candidate.arn, at: new Date().toISOString(), publicDns: mode === 'public',
-    desktopAndMobileTwoGuestsInSameArena: true, renderedCanvas: true, desktopInputMovedAuthoritativeTank: true,
+    automaticNonAdminGuestBootstrap: true, desktopAndMobileTwoGuestsInSameArena: true,
+    renderedCanvas: true, desktopInputMovedAuthoritativeTank: true,
     rejoinedAfterTaskReplacement: recovered, uncaughtClientExceptions: clients.reduce((n, c) => n + c.errors, 0) }));
 } finally {
   await browser.close();
