@@ -51,6 +51,18 @@ launch; no user is granted founder privileges by deployment. The release
 script checks the owned Identity dependencies and enables `IRON_TRUST_ALB=1`
 only after verifying the private ingress and XFF settings.
 
+When the supplied ECS task role cannot access an already verified, owned
+Iron Meridian secret, `register --use-owned-identity-role` explicitly creates
+or reuses this app's separate ECS workload role. It uses the project's IAM
+path, boundary, managed runtime policy and `perottino:application=iron-meridian`
+tag, with ECS-only trust restricted to the source account and region. It does
+not change the supplied role, the secret or the user directory. On every
+deployment verify the exact IAM role ID, trust, tags, boundary and policies
+against the ledger; run the same dependency probe on the newly launched task.
+Once verified, keep this flag on registrations intended to use the same role.
+After a partial create or attach, reconcile AWS against the saved role ID
+before retrying. Do not delete the role while any task or rollback needs it.
+
 If the Identity lead later hands off a verified founder-to-Cognito subject
 binding (not a match on email, browser input, or display name), keep it in a
 0600 file outside the repo with `pool_id`, `owner_subject` and
@@ -72,7 +84,7 @@ sha=$(git rev-parse refs/remotes/origin/main)
 repo="${PEROTTINO_PROJECT_AWS_PREFIX}iron-v1"
 image=$(./infra/build-image.sh "$sha" "$repo")
 registration=$(./infra/release.py "$inventory" register "$sha" "$image" \
-  --mode production --config "$identity_config")
+  --mode production --config "$identity_config" --use-owned-identity-role)
 revision=$(printf '%s\n' "$registration" | sed -n 's/^task_definition=//p')
 test -n "$revision"
 ./infra/release.py "$inventory" deploy "$revision"
@@ -119,8 +131,9 @@ Git ref, mutable tag, or the smoke artifact:
 ```
 
 This scales to 0, waits until the old authority is STOPPED and the target group
-empty, then starts 1 from the recorded full ARN. Plan for a brief HTTPS 503,
-WebSocket disconnect, and a fresh in-memory match on replacement. Account
+empty, then starts 1 from the recorded full ARN. Plan for a maintenance
+interval of several minutes: HTTPS may return 503, WebSockets disconnect,
+and replacement starts a fresh in-memory match. Account
 profiles/stats/config that were successfully persisted are preserved; live
 positions and match-local score are not durable, and abrupt loss can lose
 unflushed deltas. Monitor app TERM logs and reverify persistence and reconnect.
@@ -144,10 +157,12 @@ charges.
 
 The deployed read-only fallback is `./infra/observe.py "$inventory" --minutes
 10`, together with the HTTPS/WSS probe. It reports desired/running/pending,
-target health, digest, latest scrubbed telemetry, window peaks and count of
-identity critical markers (never raw log lines). No telemetry samples during
-smoke are expected. After production rollout, missing samples can also mean
-ingestion lag or process failure; investigate alongside service/target state.
+target health, digest, latest scrubbed telemetry, window peaks and counts of
+identity critical markers and dependency warnings (never raw log lines). The
+query uses the current task stream, not previous revisions or diagnostic
+tasks. No telemetry samples during smoke are expected. After production
+rollout, missing samples can also mean ingestion lag or process failure;
+investigate alongside service/target state.
 
 `infra/monitor.sh create` accepts exact ALB, target group and optional ECS
 cluster/service ARNs, plus the verified release SHA. It checks their ownership
@@ -188,3 +203,24 @@ task, 0 pending, matching digest and 1 healthy ALB target. Verified Amazon
 certificate via owned ALB with exact game hostname and SNI; `/healthz`
 returned smoke revision and `/` returned explicit 503. No public game DNS
 record was created for smoke.
+
+Pre-DNS pause/resume rehearsal 01:38:50–01:45:18 UTC: scaled to zero, verified
+the original task STOPPED and target group empty, confirmed exact-host TLS
+503, then restarted the same pinned ARN into a different task and rechecked
+one healthy target and the expected digest. The end-to-end operator run was
+6m28s; it was not a measured customer outage. The public launch has no
+earlier playable revision to roll back to.
+
+Staged Identity dependency correction, 2026-12-19 02:12:56 UTC:
+`0a270acee303f69fd6d9007ad6c74291f332d157`, digest
+`sha256:b11cdff18aade1aee7426f51c64ccb90de30b283ab65c5ea5a3e3d3371ceca9d`.
+The first production task definition (`:2`) used the supplied ECS workload
+role. Exact same-role, one-off diagnostics passed DynamoDB `GetItem` and
+reached the deliberately impossible condition on `UpdateItem` (no write),
+but received `AccessDeniedException` on the owned secret. With the separate
+tagged role, the same image on `:3` was healthy (one target, running task
+ending `e3ef`) and the synthetic invalid login returned Cognito's expected
+401 instead of 503. Exact-host TLS, shared guest state, input ACK, reconnect,
+origin rejection and guest admin denial also passed. No pool, secret or user
+change. This was pre-DNS; it does not verify a positive account journey,
+real mail or browser rendering. No game DNS record was created by this test.

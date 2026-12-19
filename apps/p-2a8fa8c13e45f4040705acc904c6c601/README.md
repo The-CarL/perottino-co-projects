@@ -2,7 +2,9 @@
 
 A real-time 3D multiplayer tank arena. Share the battlefield URL, not a lobby code. Guests and signed-in pilots use the same server-authoritative world; accounts save identity, cosmetics and career rather than confer combat advantages.
 
-Production target: <https://game.apps.co.carloperottino.com>. The live revision is served by `GET /healthz` (no player data). See [protocol and component boundaries](CONTRACT.md), operating steps in `docs/ops.md`, independent evidence in `docs/qa.md`, and account provisioning in `identity/`.
+Production target: <https://game.apps.co.carloperottino.com>. The live revision is served by `GET /healthz` (no player data). See [protocol and component boundaries](CONTRACT.md), the [release record](docs/release.md), [operating steps](docs/ops.md), [independent QA](docs/qa.md), and the [account runbook](identity/RUNBOOK.md).
+
+The browser's pinned Three.js WebGL modules are distributed under the MIT license; the complete notice is available at `/vendor/three-license.txt`.
 
 ## Run from this directory
 

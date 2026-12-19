@@ -200,6 +200,135 @@ test('unoccupied battlefield keeps running and bots move, compete, and obey geom
   assert.ok(world.snapshot().players.every(({ maxHp }) => maxHp === 180));
 });
 
+test('fresh desktop and portrait players get safe clear-sight arrivals on empty and default-bot worlds', () => {
+  for (const botCount of [0, 8]) {
+    for (let seed = 1; seed <= 32; seed++) {
+      let state = seed;
+      const random = () => ((state = Math.imul(state, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+      const world = new Battlefield({ config: { botCount }, random });
+      step(world, botCount ? 150 : 0); // Include ambient bots already patrolling.
+      const a = world.add('desktop');
+      const { x, y } = a;
+      const b = world.add('portrait');
+      assert.equal(b.arrivalPaired, true, `No rendezvous for seed ${seed} at ${botCount} bots`);
+      assert.equal(a.arrivalPaired, true);
+      assert.equal(a.x, x);
+      assert.equal(a.y, y);
+      const dx = Math.abs(b.x - a.x), dy = Math.abs(b.y - a.y);
+      const separation = Math.hypot(dx, dy);
+      assert.ok(separation >= 8 - 1e-7 && separation <= 12 + 1e-7);
+      for (const [width, height, view] of [[390, 844, 42], [320, 568, 42], [1280, 780, 33]]) {
+        assert.ok(dx + TANK_RADIUS < view * width / height / 2);
+        assert.ok(dy * 48 / Math.hypot(48, 32) + TANK_RADIUS < view / 2);
+      }
+      assert.equal(firstWall(a.x, a.y, b.x, b.y, world.map), Infinity);
+      for (const p of [a, b]) {
+        assert.equal(circleFree(p.x, p.y, TANK_RADIUS, world.map), true);
+        assert.ok(p.shieldUntil > world.time);
+        for (const bot of world.players.values()) if (bot.bot && bot.alive) {
+          assert.ok(Math.hypot(p.x - bot.x, p.y - bot.y) >= 5);
+        }
+      }
+    }
+  }
+});
+
+test('arrival preference never routes busy matches, repeat partners, or routine respawns together', () => {
+  const world = worldAt(empty);
+  const a = world.add('one'), b = world.add('two');
+  assert.equal(b.arrivalPaired, true);
+  // Even when there is an otherwise eligible peer, a third human uses the ordinary path.
+  a.arrivalPaired = false;
+  const c = world.add('three');
+  assert.equal(c.arrivalPaired, false);
+  assert.equal(a.arrivalPaired, false);
+  assert.equal(c.alive, true);
+  world.remove(c.id);
+  b.arrivalPaired = false;
+  b.alive = false;
+  b.respawnAt = world.time;
+  const firstSpawnAt = b.firstSpawnAt;
+  world.step();
+  assert.equal(b.alive, true);
+  assert.equal(b.arrivalPaired, false);
+  assert.equal(b.firstSpawnAt, firstSpawnAt);
+
+  // Removing a paired partner does not offer the remaining peer an endless
+  // supply of adjacent replacements.
+  a.arrivalPaired = b.arrivalPaired = true;
+  world.remove(b.id);
+  assert.equal(world.add('replacement').arrivalPaired, false);
+});
+
+test('delayed first arrivals fall back to ordinary clearance when the lone tank is under nearby bot pressure or behind cover', () => {
+  const crowded = worldAt(empty);
+  addAt(crowded, 'first', 18, 20);
+  const threat = crowded.add('threat', { bot: true });
+  threat.x = 24; threat.y = 20;
+  const safe = crowded.add('second');
+  assert.equal(safe.arrivalPaired, false);
+  assert.ok(safe.alive && Math.hypot(safe.x - threat.x, safe.y - threat.y) >= 2 * TANK_RADIUS);
+
+  const blocked = worldAt(wall);
+  addAt(blocked, 'first', 18, 13);
+  const other = blocked.add('second');
+  assert.equal(other.arrivalPaired, false);
+  assert.ok(other.alive && circleFree(other.x, other.y, TANK_RADIUS, blocked.map));
+
+  const longBattle = worldAt(empty);
+  longBattle.add('early');
+  step(longBattle, 61 * TICK_RATE);
+  const late = longBattle.add('late');
+  assert.equal(late.arrivalPaired, false);
+  assert.equal(late.alive, true);
+});
+
+test('quiet entry grace covers an idle second-device delay but ends before moving, firing, or PvP', () => {
+  for (const action of [{ mx: 1 }, { fire: true }, null]) {
+    const world = worldAt(empty, { botCount: 2 });
+    const a = world.add('first');
+    assert.ok(a.arrivalGraceUntil > 8000);
+    step(world, 3 * TICK_RATE);
+    assert.equal(a.hp, world.config.maxHp);
+    assert.ok([...world.players.values()].filter((p) => p.bot).every((p) => p.target !== a.id));
+    if (action) {
+      world.input(a.id, parseInput(frame(1, action)));
+      world.step();
+    } else {
+      const b = world.add('second');
+      assert.ok(b.shieldUntil - world.time <= 1100 + 1e-7);
+      assert.equal(b.arrivalGraceUntil, 0);
+    }
+    assert.equal(a.arrivalGraceUntil, 0);
+    assert.ok(a.shieldUntil <= world.time);
+  }
+  const timeLimit = worldAt(empty, { botCount: 2 });
+  const idle = timeLimit.add('idle');
+  step(timeLimit, 12 * TICK_RATE + 1);
+  assert.ok(idle.shieldUntil <= timeLimit.time);
+});
+
+test('an idle first player can still meet a second device eight seconds later in an active stock world', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    let state = seed;
+    const random = () => ((state = Math.imul(state, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+    const world = new Battlefield({ config: { botCount: 8 }, random });
+    step(world, 15 * TICK_RATE);
+    const a = world.add('desktop');
+    const { x, y } = a;
+    step(world, 8 * TICK_RATE);
+    assert.equal(a.x, x);
+    assert.equal(a.y, y);
+    assert.ok(a.alive);
+    const b = world.add('portrait');
+    assert.equal(b.arrivalPaired, true, `No delayed rendezvous for seed ${seed}`);
+    assert.equal(firstWall(a.x, a.y, b.x, b.y, world.map), Infinity);
+    assert.ok(Math.abs(a.x - b.x) <= 6);
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) <= 12 + 1e-7);
+    assert.equal(a.arrivalGraceUntil, 0);
+  }
+});
+
 test('real WebSockets share one room, receive per-connection acknowledgements, and see live config', async (t) => {
   let config = { botCount: 2 };
   const { join, game } = await fixture(t, { config: () => config });
@@ -372,6 +501,70 @@ test('HTTP sign-out drain fences the exact session and saves progress before rev
   assert.match((await guest.wait()).players.find((p) => p.id === guest.welcome.id).name, /^Guest \d+$/);
   const renewed = await join(login('fresh-login'));
   assert.equal((await renewed.wait()).players.find((p) => p.id === renewed.welcome.id).name, 'Verified Driver');
+});
+
+test('sign-out still saves authorized progress when the socket closed just before the HTTP request', async (t) => {
+  const account = { id: 'verified-fixture', sessionKey: 'closing-login' };
+  const checking = Promise.withResolvers();
+  const allowCheck = Promise.withResolvers();
+  let lookups = 0;
+  let valid = true;
+  const writes = [];
+  const { join, game } = await fixture(t, {
+    sessionFor: async () => {
+      if (++lookups > 1) {
+        checking.resolve(true);
+        await allowCheck.promise;
+      }
+      return valid ? account : null;
+    },
+    onStats: async (id, delta) => {
+      assert.equal(valid, true);
+      writes.push({ id, delta });
+    },
+  });
+  const signed = await join();
+  signed.send(frame(1, { fire: true }));
+  await signed.wait((packet) => packet.ack === 1 && packet.events.some((e) => e.kind === 'fire'));
+  signed.socket.terminate();
+  try {
+    assert.equal(await Promise.race([checking.promise, sleep(1000, false, { ref: false })]), true);
+    assert.equal(game.status().humans, 0);
+    await game.drainSession({ ...account, sessionKey: 'different-login' });
+    assert.deepEqual(writes, []);
+    await game.drainSession(account);
+    valid = false;
+    assert.deepEqual(writes, [{ id: 'verified-fixture', delta: { shots: 1 } }]);
+  } finally {
+    allowCheck.resolve();
+  }
+});
+
+test('sign-out fences an exact-session upgrade even before it attaches to the battlefield', async (t) => {
+  const account = { id: 'verified-fixture', sessionKey: 'pending-login' };
+  const verifying = Promise.withResolvers();
+  const allowUpgrade = Promise.withResolvers();
+  const { connect, game } = await fixture(t, {
+    sessionFor: async () => {
+      verifying.resolve(true);
+      await allowUpgrade.promise;
+      return account;
+    },
+  });
+  const pending = connect();
+  const outcome = Promise.race([
+    once(pending, 'open').then(() => 'attached'),
+    sleep(2500, 'no outcome', { ref: false }),
+  ]).catch((error) => error.message);
+  try {
+    assert.equal(await Promise.race([verifying.promise, sleep(1000, false, { ref: false })]), true);
+    assert.equal(game.status().humans, 0);
+    await game.drainSession(account);
+  } finally {
+    allowUpgrade.resolve();
+  }
+  assert.match(await outcome, /Unexpected server response: 409/);
+  assert.equal(game.status().humans, 0);
 });
 
 test('revoking a session also removes an authenticated socket left open', { timeout: 16000 }, async (t) => {

@@ -3,7 +3,11 @@ import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
+import { request as httpsRequest } from 'node:https';
+import { checkServerIdentity } from 'node:tls';
 import { chromium } from 'playwright-core';
+
+const stagedOrigin = 'https://game.apps.co.carloperottino.com';
 
 export class CheckFailure extends Error {}
 export function requireCheck(condition, label) {
@@ -36,12 +40,50 @@ export function parseTarget(values) {
     requireCheck(/^[a-f0-9]{40}$/i.test(values.revision ?? ''), 'Live runs require --revision with the full handed-off release SHA');
   }
   if (values.revision) requireCheck(/^[a-f0-9]{7,40}$/i.test(values.revision), '--revision must be a Git SHA');
-  return { origin: url.origin, revision: values.revision, mode: values.local ? 'loopback' : 'public HTTPS' };
+  const stagedAlb = values['staged-alb'];
+  if (stagedAlb !== undefined) {
+    requireCheck(!values.local && url.origin === stagedOrigin, 'ALB override applies only to the approved Iron Meridian HTTPS origin');
+    requireCheck(/^[a-z0-9-]{1,180}\.us-east-1\.elb\.amazonaws\.com$/.test(stagedAlb), 'Supply the ownership-verified us-east-1 ALB DNS hostname');
+  }
+  return { origin: url.origin, revision: values.revision, mode: values.local ? 'loopback' : stagedAlb ? 'staged HTTPS; exact Host/SNI via ALB override, not public DNS' : 'public HTTPS', stagedAlb };
+}
+
+export function requestTarget(target, path, { method = 'GET', headers = {}, redirect = 'manual', cache = 'no-store', signal = AbortSignal.timeout(8_000) } = {}) {
+  if (!target.stagedAlb) return fetch(`${target.origin}${path}`, { method, headers, redirect, cache, signal });
+  requireCheck(['GET', 'HEAD'].includes(method) && path.startsWith('/') && !path.startsWith('//'), 'Staging probe only supports same-origin read requests');
+  const exactHost = new URL(target.origin).hostname;
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest({
+      hostname: target.stagedAlb, port: 443, servername: exactHost, path, method,
+      headers: { ...headers, 'Cache-Control': 'no-cache', Host: exactHost },
+      checkServerIdentity: (_resolvedHost, certificate) => checkServerIdentity(exactHost, certificate),
+      rejectUnauthorized: true, signal,
+    }, (res) => {
+      let bytes = 0;
+      const chunks = [];
+      res.on('data', (chunk) => {
+        bytes += chunk.length;
+        if (bytes > 128 * 1024) req.destroy(new CheckFailure('Staging probe response is too large'));
+        else chunks.push(chunk);
+      });
+      res.on('error', reject);
+      res.on('end', () => {
+        const status = res.statusCode;
+        if (redirect === 'error' && status >= 300 && status < 400) return reject(new CheckFailure('Unexpected staging redirect'));
+        try {
+          const body = method === 'HEAD' || [204, 205, 304].includes(status) ? null : Buffer.concat(chunks);
+          resolve(new Response(body, { status, headers: res.headers }));
+        } catch (error) { reject(error); }
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
 }
 
 export async function verifyRevision(target) {
   const start = performance.now();
-  const response = await fetch(`${target.origin}/healthz`, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  const response = await requestTarget(target, '/healthz', { redirect: 'error', signal: AbortSignal.timeout(10_000) });
   requireCheck(response.ok, 'Health endpoint returned a non-success status');
   const health = await response.json();
   requireCheck(health?.ok === true && typeof health?.revision === 'string', 'Health response did not identify a healthy build');
@@ -49,13 +91,19 @@ export async function verifyRevision(target) {
   return { revision: /^[a-f0-9]{7,40}$/i.test(health.revision) ? health.revision : '(local revision not a SHA)', healthMs: elapsed(start) };
 }
 
-export async function launch() {
+export async function launch(target, { automaticAngle = false } = {}) {
   const packaged = '/usr/bin/chromium-headless-shell';
   let executablePath = process.env.QA_CHROMIUM || packaged;
   if (!process.env.QA_CHROMIUM) {
     try { await access(packaged, constants.X_OK); } catch { executablePath = undefined; }
   }
-  return chromium.launch({ executablePath, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+  const args = ['--enable-unsafe-swiftshader'];
+  if (!automaticAngle) args.push('--use-angle=swiftshader');
+  if (target?.stagedAlb) {
+    const exactHost = new URL(target.origin).hostname;
+    args.push('--no-proxy-server', `--host-resolver-rules=MAP ${exactHost} ${target.stagedAlb}`);
+  }
+  return chromium.launch({ executablePath, args });
 }
 
 export function humanSafeError(error) {
@@ -114,7 +162,7 @@ const appendBounded = (array, entry, max) => {
 
 export function createArenaTrace() {
   return {
-    welcome: null, latest: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
+    welcome: null, latest: null, firstOwnStateServerMs: null, firstOwnState: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
     received(payload) {
       const frame = decode(payload);
       if (!frame) { this.badFrames++; return; }
@@ -126,6 +174,10 @@ export function createArenaTrace() {
       }
       const at = performance.now();
       this.latest = frame;
+      if (this.firstOwnStateServerMs === null && this.welcome && frame.players.some((p) => p?.id === this.welcome.id)) {
+        this.firstOwnStateServerMs = frame.now;
+        this.firstOwnState = frame;
+      }
       appendBounded(this.states, { frame, at }, 180);
       // Sample only an exact acknowledged sequence so skipped inputs do not inflate a duration.
       if (Number.isInteger(frame.ack) && this.lastAck !== frame.ack) {

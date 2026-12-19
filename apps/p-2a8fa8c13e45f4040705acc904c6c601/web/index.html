@@ -4,8 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#101418">
+  <meta name="robots" content="noindex">
   <meta name="description" content="Iron Meridian — a real-time armored arena. Fight for control of the dust in your browser.">
-  <title>Iron Meridian — Armored Arena</title>
+  <title>Iron Meridian — Playable Preview</title>
   <link rel="icon" href="/meridian.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/account.css">
@@ -14,11 +15,11 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="wordmark" href="/" aria-label="Iron Meridian home"><img width="38" height="38" src="/meridian.svg" alt=""><span>IRON <strong>MERIDIAN</strong><small>ARMORED OPERATIONS</small></span></a>
+  <a class="wordmark" href="/" aria-label="Iron Meridian home"><img width="38" height="38" src="/meridian.svg" alt=""><span>IRON <strong>MERIDIAN</strong><small>PLAYABLE PREVIEW</small></span></a>
   <div class="header-center"><span>OPERATIONS TERMINAL</span><i></i><span>SECTOR 07</span></div>
   <nav aria-label="Game preferences">
     <button class="icon-button" id="sound-button" aria-label="Unmute sound" title="Unmute sound" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="mute-glyph" d="m16 10 5 5m0-5-5 5"/><path class="sound-glyph" d="M16 8a6 6 0 0 1 0 8m2-10a9 9 0 0 1 0 12"/></svg></button>
-    <button class="icon-button help-button" id="help-button" aria-label="Controls" title="Controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16v12H4zM7 9h2m2 0h2m2 0h2M7 12h2m2 0h2m2 0h2m-7 3h6"/></svg></button>
+    <button class="icon-button help-button" id="help-button" aria-label="Controls" aria-haspopup="dialog" aria-controls="controls-dialog" title="Controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16v12H4zM7 9h2m2 0h2m2 0h2M7 12h2m2 0h2m2 0h2m-7 3h6"/></svg></button>
     <button id="account-button" class="account-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2"/></svg><span>Account</span></button>
   </nav>
 </header>

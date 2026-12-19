@@ -14,6 +14,13 @@ const skins = Object.freeze([
 const skinIds = new Set(skins.map(({ id }) => id));
 const preferenceDefaults = Object.freeze({ sound: true, reducedMotion: false });
 const statCaps = Object.freeze({ kills: 100, deaths: 100, shots: 10000, hits: 10000, seconds: 3600 });
+const careerRanks = [
+  { title: 'Cadet', points: 0 },
+  { title: 'Field Pilot', points: 30 },
+  { title: 'Vanguard', points: 120 },
+  { title: 'Relay Ace', points: 360 },
+  { title: 'Meridian Veteran', points: 900 },
+];
 const achievementsList = [
   { id: 'first-mark', title: 'First Mark', description: 'Score your first elimination.', stat: 'kills', threshold: 1 },
   { id: 'relay-veteran', title: 'Relay Veteran', description: 'Score 25 eliminations.', stat: 'kills', threshold: 25 },
@@ -105,12 +112,24 @@ function callerAddress(req, trustAlb) {
 function baseProfile(id, name = `Pilot-${id.slice(0, 5).toUpperCase()}`) {
   return { name, skin: 'desert', preferences: { ...preferenceDefaults } };
 }
+function careerFrom({ kills, seconds }) {
+  // Cosmetic and derived on read, so existing profiles advance without a migration.
+  const count = (value) => Number.isSafeInteger(value) && value > 0 ? value : 0;
+  const points = Math.min(Number.MAX_SAFE_INTEGER, count(kills) * 5 + Math.floor(count(seconds) / 60));
+  const next = careerRanks.findIndex((tier) => points < tier.points);
+  return {
+    rank: careerRanks[next < 0 ? careerRanks.length - 1 : next - 1].title,
+    points,
+    next: next < 0 ? null : { rank: careerRanks[next].title, points: careerRanks[next].points },
+  };
+}
 function present(id, appSession, profile, adminSub) {
   const progress = Object.fromEntries(Object.keys(statCaps).map((key) => [key, profile[`stat_${key}`] ?? 0]));
   return {
     id, name: profile.name, skin: skinIds.has(profile.skin) ? profile.skin : 'desert', admin: !!adminSub && id === adminSub && appSession.ownerAuthorized === true,
     preferences: { sound: profile.preferences?.sound !== false, reducedMotion: profile.preferences?.reducedMotion === true },
-    progress, achievements: achievementsList.map(({ id, title, description, stat, threshold }) => ({ id, title, description, earned: progress[stat] >= threshold })),
+    progress, career: careerFrom(progress),
+    achievements: achievementsList.map(({ id, title, description, stat, threshold }) => ({ id, title, description, earned: progress[stat] >= threshold })),
   };
 }
 function profileInput(value, current) {
@@ -222,10 +241,12 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     return account;
   }
   async function revokeCurrentSession(req, token) {
+    let previousId;
     if (beforeLogout) {
       const clock = new AbortController();
       try {
         const session = await sessionFor(req);
+        previousId = session?.id;
         if (session) await Promise.race([
           beforeLogout({ id: session.id, sessionKey: session.sessionKey }),
           delay(2500, undefined, { signal: clock.signal }).then(() => { throw Error('Drain deadline'); }),
@@ -235,6 +256,7 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     }
     // Even if the game drain fails, never leave a cookie usable after a reported sign-out.
     await store.remove(sessionRow(token));
+    return previousId;
   }
   async function finishRecovery(key, attemptId, changed) {
     for (let round = 0; round < 3; round++) {
@@ -287,14 +309,21 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       const ownerAuthorized = id === adminSub && sha(verified.email) === ownerEmailHash;
       const latest = await store.get(epochRow(emailKey));
       if (latest?.recoveryId || (latest?.epoch ?? 0) !== epoch) error(409, 'The account changed during sign-in. Try again.');
-      let profile = await store.get(userRow(id));
+      const profileKey = userRow(id);
+      let profile = await store.get(profileKey);
       if (!profile) {
         const initial = baseProfile(id);
-        profile = (await store.insert(userRow(id), initial)) ? initial : await store.get(userRow(id));
+        profile = (await store.insert(profileKey, initial)) ? initial : await store.get(profileKey);
         if (!profile) throw Error('Profile not found after create');
       }
       const old = sessionToken(req);
-      if (old) await revokeCurrentSession(req, old);
+      const replacedId = old ? await revokeCurrentSession(req, old) : undefined;
+      if (replacedId === id) {
+        // An authenticated same-account replacement may have just saved gameplay
+        // progress. Return the committed profile rather than the pre-drain snapshot.
+        profile = await store.get(profileKey);
+        if (!profile) throw Error('Profile not found after session replacement');
+      }
       const token = randomBytes(32).toString('base64url');
       const duration = ownerAuthorized ? 3600 : 28_800;
       const session = { id, ownerAuthorized, emailKey, epoch, ttl: timestamp() + duration };

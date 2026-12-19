@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Register, replace, verify and publish exact Iron Meridian revisions (no secrets accepted)."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -12,6 +13,7 @@ import time
 
 from probe import probe
 from provision import ALB_ATTRIBUTES, APP, HOST, ORIGIN, PORT, REGION, Deployment, aws, check_tags, env, operation_lock, tags
+import workload_role
 
 IDENTITY_KEYS = {'IRON_IDENTITY_POOL_ID', 'IRON_IDENTITY_CLIENT_ID', 'IRON_IDENTITY_CLIENT_SECRET_ARN',
                  'IRON_IDENTITY_TABLE', 'IRON_IDENTITY_TRUST_ALB'}
@@ -25,15 +27,31 @@ def utc_now():
 
 def confirm_bindings(s):
     """Re-check owned dependencies and the specific exposure graph before ECS writes."""
-    vpc, = aws('ec2', 'describe-vpcs', {'VpcIds': [s['vpc']]})['Vpcs']
-    check_tags(vpc['Tags'], 'vpc')
     subnets = [s['subnet1'], s['subnet2']]
-    items = aws('ec2', 'describe-subnets', {'SubnetIds': subnets})['Subnets']
+    by_arn = {s['alb']: 'alb', s['targets']: 'targets', s['https']: 'https'}
+    reads = {
+        'vpc': ('ec2', 'describe-vpcs', {'VpcIds': [s['vpc']]}),
+        'subnets': ('ec2', 'describe-subnets', {'SubnetIds': subnets}),
+        'sg': ('ec2', 'describe-security-groups', {'GroupIds': [s['task_sg'], s['alb_sg']]}),
+        'tags': ('elbv2', 'describe-tags', {'ResourceArns': list(by_arn)}),
+        'alb': ('elbv2', 'describe-load-balancers', {'LoadBalancerArns': [s['alb']]}),
+        'attrs': ('elbv2', 'describe-load-balancer-attributes', {'LoadBalancerArn': s['alb']}),
+        'tg': ('elbv2', 'describe-target-groups', {'TargetGroupArns': [s['targets']]}),
+        'listeners': ('elbv2', 'describe-listeners', {'LoadBalancerArn': s['alb']}),
+        'rules': ('elbv2', 'describe-rules', {'ListenerArn': s['https']}),
+        'cluster': ('ecs', 'describe-clusters', {'clusters': [s['cluster']], 'include': ['TAGS']}),
+    }
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        operations = {key: pool.submit(aws, *call) for key, call in reads.items()}
+        observed = {key: op.result() for key, op in operations.items()}
+    vpc, = observed['vpc']['Vpcs']
+    check_tags(vpc['Tags'], 'vpc')
+    items = observed['subnets']['Subnets']
     assert {i['SubnetId'] for i in items} == set(subnets) and len({i['AvailabilityZone'] for i in items}) == 2
     for i in items:
         check_tags(i['Tags'], 'subnet1' if i['SubnetId'] == subnets[0] else 'subnet2')
         assert i['VpcId'] == s['vpc']
-    items = aws('ec2', 'describe-security-groups', {'GroupIds': [s['task_sg'], s['alb_sg']]})['SecurityGroups']
+    items = observed['sg']['SecurityGroups']
     assert {i['GroupId'] for i in items} == {s['task_sg'], s['alb_sg']}
     for i in items:
         is_task = i['GroupId'] == s['task_sg']
@@ -49,26 +67,26 @@ def confirm_bindings(s):
             assert inbound['FromPort'] == inbound['ToPort'] == 443 and not inbound.get('UserIdGroupPairs')
             cidr, = inbound['IpRanges']
             assert cidr['CidrIp'] == '0.0.0.0/0'
-    by_arn = {s['alb']: 'alb', s['targets']: 'targets', s['https']: 'https'}
-    for row in aws('elbv2', 'describe-tags', {'ResourceArns': list(by_arn)})['TagDescriptions']:
+    for row in observed['tags']['TagDescriptions']:
         check_tags(row['Tags'], by_arn.pop(row['ResourceArn']))
     assert not by_arn
-    a, = aws('elbv2', 'describe-load-balancers', {'LoadBalancerArns': [s['alb']]})['LoadBalancers']
+    a, = observed['alb']['LoadBalancers']
     assert a['State']['Code'] == 'active' and a['VpcId'] == s['vpc'] and a['DNSName'] == s['alb_dns']
     assert a['Scheme'] == 'internet-facing' and a['Type'] == 'application'
     assert a['SecurityGroups'] == [s['alb_sg']] and {zone['SubnetId'] for zone in a['AvailabilityZones']} == set(subnets)
-    attrs = {item['Key']: item['Value'] for item in aws('elbv2', 'describe-load-balancer-attributes',
-             {'LoadBalancerArn': s['alb']})['Attributes']}
+    attrs = {item['Key']: item['Value'] for item in observed['attrs']['Attributes']}
     assert all(attrs.get(k) == v for k, v in ALB_ATTRIBUTES.items()), 'ALB header/connection attributes drifted'
-    t, = aws('elbv2', 'describe-target-groups', {'TargetGroupArns': [s['targets']]})['TargetGroups']
+    t, = observed['tg']['TargetGroups']
     assert t['LoadBalancerArns'] == [s['alb']] and t['VpcId'] == s['vpc'] and t['HealthCheckPath'] == '/healthz'
     assert t['TargetType'] == 'ip' and t['Port'] == PORT and t['Protocol'] == 'HTTP'
-    l, = aws('elbv2', 'describe-listeners', {'LoadBalancerArn': s['alb']})['Listeners']
+    l, = observed['listeners']['Listeners']
     assert l['ListenerArn'] == s['https'] and l['Protocol'] == 'HTTPS' and l['Port'] == 443
     assert l['Certificates'][0]['CertificateArn'] == env('CERTIFICATE_ARN')
     action, = l['DefaultActions']
     assert action['Type'] == 'forward' and action['TargetGroupArn'] == s['targets']
-    c, = aws('ecs', 'describe-clusters', {'clusters': [s['cluster']], 'include': ['TAGS']})['clusters']
+    rule, = observed['rules']['Rules']
+    assert rule['IsDefault'] is True and rule['Actions'] == l['DefaultActions']
+    c, = observed['cluster']['clusters']
     assert c['clusterArn'] == s['cluster'] and c['clusterName'] == s['name'] and c['status'] == 'ACTIVE'
     check_tags(c['tags'], 'cluster', lowercase=True)
 
@@ -81,17 +99,23 @@ def verify_owned_identity(value):
         assert actual.get('perottino:application') == APP, 'Identity dependency not labeled Iron Meridian'
     table_name = value['IRON_IDENTITY_TABLE']
     assert table_name.startswith(env('AWS_PREFIX'))
-    table = aws('dynamodb', 'describe-table', {'TableName': table_name}, query='Table.{Arn:TableArn,Status:TableStatus}')
-    assert table['Status'] == 'ACTIVE'
-    dbtags = aws('dynamodb', 'list-tags-of-resource', {'ResourceArn': table['Arn']})['Tags']
-    owned({t['Key']: t['Value'] for t in dbtags})
-    assert value['IRON_IDENTITY_POOL_ID'].startswith(REGION + '_')
-    owned(aws('cognito-idp', 'describe-user-pool', {'UserPoolId': value['IRON_IDENTITY_POOL_ID']}, query='UserPool.UserPoolTags'))
-    client = aws('cognito-idp', 'describe-user-pool-client', {'UserPoolId': value['IRON_IDENTITY_POOL_ID'], 'ClientId': value['IRON_IDENTITY_CLIENT_ID']},
-                 query='UserPoolClient.{Id:ClientId,Pool:UserPoolId}')
-    assert client == {'Id': value['IRON_IDENTITY_CLIENT_ID'], 'Pool': value['IRON_IDENTITY_POOL_ID']}
+    pool_id, client_id = value['IRON_IDENTITY_POOL_ID'], value['IRON_IDENTITY_CLIENT_ID']
+    assert pool_id.startswith(REGION + '_')
     arn = value['IRON_IDENTITY_CLIENT_SECRET_ARN']
-    secret = aws('secretsmanager', 'describe-secret', {'SecretId': arn}, query='{Arn:ARN,Tags:Tags,DeletedDate:DeletedDate}')
+    def table_tags():
+        table = aws('dynamodb', 'describe-table', {'TableName': table_name}, query='Table.{Arn:TableArn,Status:TableStatus}')
+        assert table['Status'] == 'ACTIVE'
+        return {t['Key']: t['Value'] for t in aws('dynamodb', 'list-tags-of-resource', {'ResourceArn': table['Arn']})['Tags']}
+    with ThreadPoolExecutor(max_workers=4) as work:
+        dynamo = work.submit(table_tags)
+        pool = work.submit(aws, 'cognito-idp', 'describe-user-pool', {'UserPoolId': pool_id}, query='UserPool.UserPoolTags')
+        client = work.submit(aws, 'cognito-idp', 'describe-user-pool-client', {'UserPoolId': pool_id, 'ClientId': client_id},
+                             query='UserPoolClient.{Id:ClientId,Pool:UserPoolId}')
+        desc = work.submit(aws, 'secretsmanager', 'describe-secret', {'SecretId': arn}, query='{Arn:ARN,Tags:Tags,DeletedDate:DeletedDate}')
+    owned(dynamo.result())
+    owned(pool.result())
+    assert client.result() == {'Id': client_id, 'Pool': pool_id}
+    secret = desc.result()
     assert secret['Arn'] == arn and secret['DeletedDate'] is None
     owned({t['Key']: t['Value'] for t in secret['Tags']})
     assert value['IRON_IDENTITY_TRUST_ALB'] == '1'
@@ -121,8 +145,10 @@ def release_record(d, arn):
     return r
 
 
-def register(d, commit, image, mode, config_path, grant_path):
+def register(d, commit, image, mode, config_path, grant_path, use_owned_role=False):
     s = d.state
+    assert mode != 'production' or use_owned_role or 'identity_workload_role' not in s, \
+        'An owned Identity workload role is recorded; use --use-owned-identity-role rather than silently reverting'
     assert re.fullmatch('[0-9a-f]{40}', commit), 'Use exact Git commit'
     assert re.fullmatch(re.escape(s['repository']) + r'@sha256:[0-9a-f]{64}', image), 'Use exact digest in recorded ECR repository'
     path = 'infra/smoke.mjs' if mode == 'smoke' else 'app.mjs'
@@ -139,15 +165,18 @@ def register(d, commit, image, mode, config_path, grant_path):
     assert detail['imageDigest'] == image.split('@', 1)[1]
     assert config_path if mode == 'production' else not config_path, 'Production requires Identity config; smoke never attaches it'
     assert not grant_path or mode == 'production', 'Smoke never assigns founder access'
+    assert not use_owned_role or mode == 'production', 'Smoke never attaches the Identity role'
     identity = read_config(d, config_path, grant_path) if config_path else {}
     execution = env('ECS_EXECUTION_ROLE_ARN')
     workload = env('ECS_TASK_ROLE_ARN') if identity else None
-    for role in filter(None, [execution, workload]):
-        assert role.startswith(f'arn:aws:iam::{s["account"]}:role/factory/{env("AWS_SCOPE")}/work/')
     variables = {'NODE_ENV': 'production', 'PORT': str(PORT), 'PUBLIC_ORIGIN': ORIGIN, 'RELEASE_SHA': commit, **identity}
     if identity:
         confirm_bindings(s)
         variables['IRON_TRUST_ALB'] = '1'
+    if use_owned_role:
+        workload = workload_role.ensure(d, commit, identity)
+    for role in filter(None, [execution, workload]):
+        assert role.startswith(f'arn:aws:iam::{s["account"]}:role/factory/{env("AWS_SCOPE")}/work/')
     log_tags = aws('logs', 'list-tags-log-group', {'logGroupName': s['logs']})['tags']
     assert s['logs'] == '/ecs/' + s['name']
     check_tags([{'Key': k, 'Value': v} for k, v in log_tags.items()], 'logs')
@@ -166,7 +195,7 @@ def register(d, commit, image, mode, config_path, grant_path):
     arn = aws('ecs', 'register-task-definition', task, query='taskDefinition.taskDefinitionArn')
     records = s.get('releases', {}).copy()
     records[arn] = {'commit': commit, 'image': image, 'mode': mode, 'registered_at': utc_now(),
-                    'admin_grant_configured': bool(grant_path)}
+                    'admin_grant_configured': bool(grant_path), 'owned_identity_role': workload if use_owned_role else None}
     d.save('releases', records)
     print(f'task_definition={arn}')
 
@@ -180,7 +209,13 @@ def verify_revision(s, arn, r):
     t = td['task']
     assert m['iron:commit'] == r['commit'] and m['iron:mode'] == r['mode']
     assert t['arn'] == arn and t['status'] == 'ACTIVE' and t['execution'] == env('ECS_EXECUTION_ROLE_ARN')
-    assert t['role'] == (env('ECS_TASK_ROLE_ARN') if r['mode'] == 'production' else None)
+    expected_role = env('ECS_TASK_ROLE_ARN') if r['mode'] == 'production' else None
+    if r.get('owned_identity_role'):
+        definition = s['identity_workload_role']
+        assert r['mode'] == 'production' and definition['arn'] == r['owned_identity_role']
+        workload_role.verify(s, definition)
+        expected_role = definition['arn']
+    assert t['role'] == expected_role
     box, = t['containers']
     assert box == {'image': r['image'], 'command': ['/app/app.mjs'], 'entryPoint': ['node']}
 
@@ -243,7 +278,10 @@ def wait_live(s, arn, r):
             return None
         if len(svc['deployments']) != 1 or svc['deployments'][0].get('rolloutState') != 'COMPLETED':
             return None
-        tasks, targets = task_status(s, task_ids(s)), health(s)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            task_read = pool.submit(lambda: task_status(s, task_ids(s)))
+            targets = health(s)
+            tasks = task_read.result()
         if len(tasks) != 1 or len(targets) != 1:
             return None
         task, target = tasks[0], targets[0]
@@ -304,8 +342,14 @@ def drain(s, svc):
         update(s, desiredCount=0)
     def drained():
         state = service(s)
-        return (state and state['desiredCount'] == state['runningCount'] == state['pendingCount'] == 0
-                and not task_ids(s) and all(t['status'] == 'STOPPED' for t in task_status(s, ids)) and not health(s))
+        if not state or state['desiredCount'] or state['runningCount'] or state['pendingCount']:
+            return False
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            running = pool.submit(task_ids, s)
+            old = pool.submit(task_status, s, ids)
+            targets = pool.submit(health, s)
+        return (not running.result() and not targets.result()
+                and {t['arn'] for t in old.result() if t['status'] == 'STOPPED'} == set(ids))
     polling(240, 'old tasks STOPPED and target group empty', drained)
 
 
@@ -378,6 +422,8 @@ def main():
     reg.add_argument('--mode', choices=['smoke', 'production'], required=True)
     reg.add_argument('--config')
     reg.add_argument('--verified-admin-grant', help='Optional private manifest after Identity verifies the founder account')
+    reg.add_argument('--use-owned-identity-role', action='store_true',
+                     help='Provision/use the inventoried tagged application task role instead of the supplied ECS task role')
     for cmd in ['deploy', 'publish']:
         action = sub.add_parser(cmd)
         action.add_argument('task_definition')
@@ -386,7 +432,7 @@ def main():
     with operation_lock(args.inventory) as inventory:
         d = Deployment(inventory)
         if args.command == 'register':
-            register(d, args.commit, args.image, args.mode, args.config, args.verified_admin_grant)
+            register(d, args.commit, args.image, args.mode, args.config, args.verified_admin_grant, args.use_owned_identity_role)
         elif args.command == 'deploy':
             switch(d, args.task_definition)
         elif args.command == 'publish':

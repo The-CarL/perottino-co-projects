@@ -193,11 +193,14 @@ if manifest_path.is_file():
                                      stdout=subprocess.PIPE, text=True, check=True).stdout
         if not re.match(r"(?:1[0-9]|[2-9][0-9])\.", npm_version):
             fail("npm >=10 is required to install dependencies")
+        user_config, global_config = (tmp / "empty-user.npmrc", tmp / "empty-global.npmrc")
+        user_config.touch()
+        global_config.touch()
         result = subprocess.run([
             npm, "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund",
             "--os=linux", "--cpu=x64", "--libc=glibc", "--strict-ssl",
-            "--registry=https://registry.npmjs.org", "--userconfig=/dev/null",
-            "--globalconfig=/dev/null", "--cache=" + str(tmp / "cache"),
+            "--registry=https://registry.npmjs.org", "--userconfig=" + str(user_config),
+            "--globalconfig=" + str(global_config), "--cache=" + str(tmp / "cache"),
         ], cwd=app, env=env)
         if result.returncode:
             fail("locked production dependency install failed")

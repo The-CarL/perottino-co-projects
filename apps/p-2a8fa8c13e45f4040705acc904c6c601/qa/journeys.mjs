@@ -5,11 +5,16 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { devices } from 'playwright-core';
 import { angleDistance, distance, elapsed, humanSafeError, launch, observePage, parseTarget, reportFor, requireCheck, summarizeTrace, until, verifyRevision } from './support.mjs';
+import { inspectSpawnView, observeRenderedCamera } from './spawn-view.mjs';
+import { connect } from './socket.mjs';
 
 const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
-  'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
+  'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'compact-desktop': { type: 'boolean' },
+  'reduced-motion': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' }, 'pause-fixture': { type: 'boolean' },
+  'independent-browsers': { type: 'boolean' }, 'entry-only': { type: 'boolean' },
+  'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' }, 'spawn-view': { type: 'boolean' },
 } });
 const require = createRequire(import.meta.url);
 
@@ -20,10 +25,11 @@ const ownShot = (state, id) => state.shots.some((shot) => shot.owner === id)
   || state.events?.some((event) => event.kind === 'fire' && event.actor === id);
 
 async function join(client) {
-  const { page, observer, origin } = client;
+  const { page, observer, origin, milestones } = client;
   const start = performance.now();
   const response = await page.goto(origin, { waitUntil: 'commit', timeout: 25_000 });
   requireCheck(response?.ok() && new URL(page.url()).origin === origin, 'Guest navigation must succeed without leaving the game origin');
+  milestones.documentCommitMs = elapsed(start);
   const connection = page.locator('#connection');
   const deploy = page.locator('#deploy-button');
   let domReady = false;
@@ -36,22 +42,41 @@ async function join(client) {
       if (!state || state === 'standby') return 'deploy';
     }
   }, 100_000);
+  milestones.joinActions = initial === 'automatic' ? 0 : 1;
+  if (initial === 'automatic') milestones.sawWelcomeMs = elapsed(start);
   let actionAt;
   if (initial === 'deploy') {
     actionAt = performance.now();
     await deploy.click({ timeout: 6_000 });
   }
-  const trace = await until('welcome and own authoritative state', () => {
+  const firstTrace = await until('welcome and own authoritative state', () => {
     const current = observer.current;
     return current?.welcome && current.self() && current;
   }, 25_000);
-  const wireReadyMs = elapsed(start);
-  await until('connection UI ready after welcome and state', async () => await connection.getAttribute('data-state', { timeout: 1_000 }).catch(() => null) === 'ready', 15_000);
-  const readyMs = elapsed(start);
+  const wireReadyMs = milestones.wireReadyMs = elapsed(start);
+  client.onFirstState?.();
+  const trace = await until('connection UI ready with a live authoritative socket', async () => {
+    const status = await connection.getAttribute('data-state', { timeout: 2_000 }).catch(() => null);
+    // Bound evidence to the app's fixed status tokens, not arbitrary page data.
+    if (['standby', 'connecting', 'reconnecting', 'offline', 'ready'].includes(status)) milestones.lastUIStatus = status;
+    const current = observer.current;
+    return status === 'ready' && current?.welcome && current.self() && current;
+  }, 40_000);
+  const readyMs = milestones.readyMs = elapsed(start);
+  milestones.retainedFirstSocketAtReady = trace === firstTrace && trace === observer.sockets[0];
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
-  const viewport = await page.evaluate(() => ({ innerWidth, innerHeight, scrollWidth: document.documentElement.scrollWidth }));
-  requireCheck(viewport.scrollWidth <= viewport.innerWidth + 1, 'Guest view overflows horizontally');
+  const viewport = milestones.viewport = await page.evaluate(() => {
+    const { clientWidth, scrollWidth } = document.documentElement;
+    const { left, right } = document.querySelector('#account-button').getBoundingClientRect();
+    return { innerWidth, innerHeight, clientWidth, scrollWidth, visualWidth: visualViewport?.width ?? null,
+      accountButtonLeft: Math.round(left), accountButtonRight: Math.round(right) };
+  });
+  // When content overflows a mobile viewport, innerWidth can grow along with
+  // scrollWidth. The document client width remains the available viewport.
+  requireCheck(viewport.scrollWidth <= viewport.clientWidth + 1, 'Guest view overflows the available viewport horizontally');
+  requireCheck(viewport.accountButtonLeft >= -1 && viewport.accountButtonRight <= viewport.clientWidth + 1,
+    'Account button falls outside the visible page');
   const canvasSize = await canvas.evaluate((el) => ({ width: el.width, height: el.height }));
   requireCheck(canvasSize.width > 64 && canvasSize.height > 64, 'Canvas did not initialize a play-sized render surface');
   requireCheck(trace.welcome.map?.width > 0 && trace.welcome.map?.height > 0 && trace.welcome.tickRate > 0, 'Invalid welcome: no usable map or tick rate');
@@ -60,7 +85,15 @@ async function join(client) {
   requireCheck(observer.details.pageErrors === 0, 'Guest arena raised an uncaught page error');
   client.trace = trace;
   requireCheck(!values['zero-click'] || initial === 'automatic', 'Guest entry required a deploy action despite the zero-click release gate');
-  return { joinActions: initial === 'automatic' ? 0 : 1, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
+  return { joinActions: milestones.joinActions, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
+}
+
+function socketSummary(observer) {
+  return {
+    opened: observer.sockets.length,
+    welcomed: observer.sockets.filter((trace) => trace.welcome).length,
+    closed: observer.sockets.filter((trace) => trace.closed).length,
+  };
 }
 
 function sameTick(left, right, filter, since = -Infinity) {
@@ -91,13 +124,18 @@ async function sharedWorld(desktop, mobile) {
 
 async function desktopMoveAndFire(desktop, mobile) {
   const { trace, page } = desktop;
+  await page.bringToFront();
   const id = trace.welcome.id;
   for (const key of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
     await until('desktop guest alive', () => isSelf(trace), 16_000);
     const before = trace.self();
     const start = performance.now();
     await page.keyboard.down(key);
-    try { await delay(460); } finally { await page.keyboard.up(key); }
+    let lifted;
+    try { await delay(460); } finally {
+      lifted = performance.now();
+      await page.keyboard.up(key);
+    }
     const moved = await until('peer snapshot of moving desktop guest', () => {
       const inputs = after(trace.inputs, start);
       if (!inputs.some(({ mx, my }) => Math.hypot(mx, my) > 0.5)) return;
@@ -107,7 +145,6 @@ async function desktopMoveAndFire(desktop, mobile) {
       }, start);
     }, 1_500).catch(() => null);
     if (!moved) continue;
-    const lifted = performance.now();
     await until('desktop sends neutral after key release', () => after(trace.inputs, lifted).some(neutral), 1_500);
     const canvas = await page.locator('#world canvas').boundingBox();
     requireCheck(canvas, 'No mouse aim surface');
@@ -135,6 +172,7 @@ async function desktopMoveAndFire(desktop, mobile) {
 
 async function touchMoveAndFire(mobile, desktop) {
   const { context, page, trace } = mobile;
+  await page.bringToFront();
   const leftStick = page.locator('#move-stick');
   const rightStick = page.locator('#aim-stick');
   requireCheck(await leftStick.isVisible() && await rightStick.isVisible(), 'Touch movement and aim controls are not visible');
@@ -153,6 +191,7 @@ async function touchMoveAndFire(mobile, desktop) {
       const before = trace.self();
       const start = performance.now();
       const movedPoint = point(left, 1, dirX * left.width * 0.34, dirY * left.height * 0.34);
+      let lifted;
       try {
         await dispatch('touchStart', [move]);
         await dispatch('touchMove', [movedPoint]);
@@ -161,8 +200,10 @@ async function touchMoveAndFire(mobile, desktop) {
         await delay(500);
         await dispatch('touchMove', [movedPoint, point(right, 2, right.width * 0.34, right.height * 0.12)]);
         await delay(680);
-      } finally { await dispatch('touchEnd', []); }
-      const lifted = performance.now();
+      } finally {
+        lifted = performance.now();
+        await dispatch('touchEnd', []);
+      }
       await until('touch release clears movement and fire', () => after(trace.inputs, lifted).some(neutral), 2_000);
       const inputs = after(trace.inputs, start);
       requireCheck(inputs.some((i) => Math.hypot(i.mx, i.my) > 0.35 && i.fire === true), 'Two independent touch contacts failed to move and fire together');
@@ -181,22 +222,35 @@ async function touchMoveAndFire(mobile, desktop) {
 
 async function keyboardHelp(client) {
   const { page, trace } = client;
+  await page.bringToFront();
   const help = page.locator('#help-button');
   const dialog = page.locator('#controls-dialog');
   requireCheck(await help.isVisible(), 'No visible controls help');
   requireCheck(await help.evaluate((el) => el.tabIndex >= 0), 'Controls help is not keyboard focusable');
-  await help.focus();
-  await page.keyboard.press('Enter');
-  await until('controls help opens from keyboard', () => dialog.isVisible(), 3_000);
+  const openFromKeyboard = async () => {
+    await help.focus();
+    await page.keyboard.press('Enter');
+    await until('controls help opens from keyboard', () => dialog.evaluate((el) => el.open), 5_000);
+  };
+  await openFromKeyboard();
   const before = performance.now();
   await page.keyboard.down('Space');
   try { await delay(240); } finally { await page.keyboard.up('Space'); }
   requireCheck(!after(trace.inputs, before).some((i) => i.fire === true), 'Game fires behind open controls dialog');
+  // Native dialog autofocus can select its close button. Space may therefore
+  // dismiss the dialog legitimately; reopen before separately testing Escape.
+  const spaceDismissed = !await dialog.evaluate((el) => el.open);
+  if (spaceDismissed) await openFromKeyboard();
+  await dialog.evaluate((el) => {
+    el.dataset.qaDidClose = 'no';
+    el.addEventListener('close', () => { el.dataset.qaDidClose = 'yes'; }, { once: true });
+  });
   await page.keyboard.press('Escape');
-  await until('controls help dismisses from Escape', async () => !await dialog.isVisible(), 3_000);
+  await until('controls close event runs after Escape', async () => !await dialog.isVisible()
+    && await dialog.getAttribute('data-qa-did-close', { timeout: 750 }).catch(() => null) === 'yes', 8_000);
   const returned = await help.evaluate((el) => document.activeElement === el);
   requireCheck(returned, 'Keyboard focus did not return to controls opener after dismissal');
-  return { openedByKeyboard: true, noFireBehindHelp: true, escapeCloses: true, focusRestored: true };
+  return { openedByKeyboard: true, noFireBehindHelp: true, spaceDismissed, escapeCloses: true, focusRestored: true };
 }
 
 async function auditGuestDom(client) {
@@ -232,58 +286,208 @@ async function reconnectFixture(desktop, mobile) {
   return { reconnectMs: elapsed(startedAt), freshSocket: true, unchangedPeerSawRejoin: true, trigger: 'Playwright loopback disconnect, not infrastructure failure' };
 }
 
+async function rendererPauseFixture(desktop, peer, observations) {
+  const { page, context, observer, trace } = desktop;
+  const peerTrace = peer.trace;
+  await until('independent ordinary socket stays in the same arena', () => (
+    !peerTrace.closed && peer.self?.alive && !!player(peerTrace.latest, trace.welcome.id)
+  ), 7_000);
+  const start = performance.now();
+  const priorServerTime = trace.latest.now;
+  const originalSockets = observer.sockets.length;
+  const peerTick = peerTrace.latest.tick;
+  const cdp = await context.newCDPSession(page);
+  try {
+    // Loopback only: hold the browser thread, never the server or its transport.
+    const output = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const at = performance.now();
+        while (performance.now() - at < 8400) {}
+        return Math.round(performance.now() - at);
+      })()`,
+      timeout: 18_000, returnByValue: true,
+    });
+    observations.injectedPauseMs = output.result?.value ?? null;
+  } finally { await cdp.detach(); }
+  requireCheck(observations.injectedPauseMs >= 8_400, 'Controlled renderer pause did not reach its duration');
+  observations.originalSocketCount = originalSockets;
+  observations.independentPeerKeptReceiving = !peerTrace.closed
+    && peerTrace.states.filter(({ at }) => at > start).length >= 8 && peerTrace.latest.tick > peerTick;
+  requireCheck(observations.independentPeerKeptReceiving, 'Independent peer did not establish server continuity during the pause');
+  await until('browser processes fresh post-pause authoritative state or reopens the socket', () => (
+    trace.closed || observer.sockets.length !== originalSockets ||
+    trace.latest?.now > priorServerTime + observations.injectedPauseMs
+  ), 10_000);
+  observations.sockets = socketSummary(observer);
+  requireCheck(!trace.closed && observer.current === trace && observer.sockets.length === originalSockets,
+    'Browser discarded a healthy WebSocket during the renderer pause');
+  // Wait for browser polling after resumption; a newly received frame alone can
+  // predate the watchdog's next opportunity to run.
+  await delay(1_500);
+  observations.sockets = socketSummary(observer);
+  requireCheck(!trace.closed && observer.current === trace && observer.sockets.length === originalSockets,
+    'Browser discarded a healthy WebSocket just after resuming');
+  return { ...observations, retainedParticipant: true, retainedSocket: true };
+}
+
+async function checkInitialRenderedView(report, viewer, peer) {
+  const wireJoinGapMs = Math.abs(viewer.trace.firstOwnStateServerMs - peer.trace.firstOwnStateServerMs);
+  const firstPairFrame = viewer.trace.firstOwnStateServerMs > peer.trace.firstOwnStateServerMs
+    ? viewer.trace.firstOwnState : peer.trace.firstOwnState;
+  const pose = (frame) => {
+    if (!frame) return null;
+    const own = player(frame, viewer.trace.welcome.id);
+    const other = player(frame, peer.trace.welcome.id);
+    if (!own || !other) return null;
+    return { gapUnits: Math.round(distance(own, other) * 10) / 10, viewerAlive: own.alive, peerAlive: other.alive,
+      viewerDeaths: own.deaths, peerDeaths: other.deaths };
+  };
+  report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
+  report.evidence.preInputPairs ??= {};
+  report.evidence.preInputPairs[viewer.kind] = {
+    firstState: pose(firstPairFrame),
+    beforeViewSample: pose(viewer.trace.latest),
+    serverMsSincePair: firstPairFrame ? viewer.trace.latest.now - firstPairFrame.now : null,
+  };
+  report.evidence.initialRenderedViews ??= {};
+  const result = await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
+    requireCheck(wireJoinGapMs < 60_000, 'Both clients did not arrive within the initial pairing window; inconclusive view sample');
+    const seen = await inspectSpawnView(viewer, peer);
+    report.evidence.initialRenderedViews[viewer.kind] = seen;
+    requireCheck(seen.renderObserved && seen.modelMatch && seen.renderAgeMs < 3_000,
+      'No fresh rendered camera and unique peer model sample');
+    requireCheck(seen.unobstructedRays > 0,
+      'The peer hull was outside the visible field, occluded, or under a foreground HUD');
+    return seen;
+  }).catch(() => null);
+  if (values['guest-screenshots']) {
+    await report.check(`${viewer.kind} pre-input loopback view capture`, async () => {
+      const filename = `${viewer.kind}-first-view.png`;
+      await viewer.page.screenshot({ path: `${report.dir}/${filename}`, timeout: 35_000 });
+      return { filename, mode: 'loopback only' };
+    }).catch(() => {});
+  }
+  return Boolean(result);
+}
+
 async function run() {
   const target = parseTarget(values);
+  requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
+  const independentBrowsers = !!values['independent-browsers'];
+  const entryOnly = !!values['entry-only'];
+  requireCheck(!independentBrowsers || values.profile === 'both', '--independent-browsers requires both profiles');
+  requireCheck(!entryOnly || (!values['disconnect-fixture'] && !values['pause-fixture']),
+    '--entry-only cannot be combined with disruption fixtures');
+  requireCheck(!values['spawn-view'] || values.local, 'The instrumented render witness requires a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
-  requireCheck(!values['disconnect-fixture'] || values.local, 'Injected disconnect is limited to loopback');
+  requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
+  requireCheck(!values['pause-fixture'] || (values.local && values.profile === 'desktop' && !values['spawn-view']),
+    'Renderer pause fixture requires a dedicated loopback desktop with no render instrumentation');
   const report = await reportFor(target, 'browser', values.evidence);
-  let browser;
+  report.evidence.profile = values.profile;
+  report.evidence.scope = entryOnly ? 'entry only; controls, cadence and accessibility not run' : 'guest browser journey';
+  report.evidence.browserTopology = independentBrowsers ? 'separate Chromium processes; automatic ANGLE'
+    : 'one Chromium process; forced SwiftShader';
+  report.evidence.concurrentNavigation = independentBrowsers || !!values['spawn-view'];
+  report.evidence.navigation = {};
+  const browsers = [];
+  const openBrowser = async () => {
+    const browser = await launch(target, { automaticAngle: independentBrowsers });
+    browsers.push(browser);
+    return browser;
+  };
+  let protocolPeer;
   try {
     report.evidence.release = await report.check('target revision', () => verifyRevision(target));
-    browser = await launch();
-    report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
-    const profiles = [['desktop', { viewport: { width: 1366, height: 768 } }],
-      ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: { width: 320, height: 568 } } : {}) }]];
+    const compactPhone = { width: 320, height: 568 };
+    const profiles = [['desktop', { viewport: values['compact-desktop'] ? { width: 900, height: 620 } : { width: 1366, height: 768 } }],
+      ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: compactPhone, screen: compactPhone } : {}) }]];
     const clients = {};
     let failed = false;
     for (const [kind, profile] of profiles) {
-      const context = await browser.newContext(profile);
+      if (values.profile !== 'both' && values.profile !== kind) continue;
+      const browser = independentBrowsers ? await openBrowser() : browsers[0] ?? await openBrowser();
+      report.evidence.chromium ??= browser.version();
+      const context = await browser.newContext({
+        ...profile, ...(values['reduced-motion'] ? { reducedMotion: 'reduce' } : {}),
+      });
+      if (values['spawn-view']) await observeRenderedCamera(context);
       const page = await context.newPage();
-      const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [] };
+      const milestones = report.evidence.navigation[kind] = {};
+      const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
+      if ((values['spawn-view'] && values.profile !== 'both') || values['pause-fixture']) client.onFirstState = () => {
+        protocolPeer = connect(target.origin);
+      };
       if (values['disconnect-fixture'] && kind === 'desktop') await page.routeWebSocket('**/play', (route) => {
         client.routedSockets.push(route);
         route.connectToServer();
       });
       clients[kind] = client;
-      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client)).catch(() => { failed = true; });
     }
+    const checkJoin = async (client) => {
+      await report.check(`${client.kind} guest entry and visible play canvas`, () => join(client)).catch(() => { failed = true; });
+      const { milestones } = client;
+      milestones.assetAndScriptErrors = { ...client.observer.details };
+      milestones.socketsAtEndOfJoin = socketSummary(client.observer);
+    };
+    if (report.evidence.concurrentNavigation) await Promise.all(Object.values(clients).map(checkJoin));
+    else for (const client of Object.values(clients)) await checkJoin(client);
     const { desktop, touch } = clients;
-    if (desktop.trace && touch.trace) {
+    if (desktop?.trace && touch?.trace) {
       const since = performance.now();
       await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
-      await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
-      await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
-      await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
-        await delay(2_500);
-        const a = summarizeTrace(desktop.trace, since);
-        const b = summarizeTrace(touch.trace, since);
-        requireCheck(a.arrivals.samples >= 10 && b.arrivals.samples >= 10 && a.invalidFrames === 0 && b.invalidFrames === 0, 'Too few valid snapshots or malformed snapshots observed');
-        requireCheck(a.inputToObservedAck.samples >= 3 && b.inputToObservedAck.samples >= 3, 'Too few exact input acknowledgements observed');
-        return { desktop: a, touch: b };
-      }).catch(() => { failed = true; });
+      if (values['spawn-view']) {
+        for (const [viewer, peer] of [[desktop, touch], [touch, desktop]]) {
+          if (!await checkInitialRenderedView(report, viewer, peer)) failed = true;
+        }
+      }
+      if (!entryOnly) {
+        await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
+        await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
+        await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
+          await delay(2_500);
+          const a = summarizeTrace(desktop.trace, since);
+          const b = summarizeTrace(touch.trace, since);
+          requireCheck(a.arrivals.samples >= 10 && b.arrivals.samples >= 10 && a.invalidFrames === 0 && b.invalidFrames === 0, 'Too few valid snapshots or malformed snapshots observed');
+          requireCheck(a.inputToObservedAck.samples >= 3 && b.inputToObservedAck.samples >= 3, 'Too few exact input acknowledgements observed');
+          return { desktop: a, touch: b };
+        }).catch(() => { failed = true; });
+      } else report.skip('browser controls and acknowledgement cadence', 'Entry-only diagnostic');
     } else {
-      report.skip('mutual visibility, controls and cadence', 'Requires both browser clients to join');
+      report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
+      const viewer = desktop ?? touch;
+      if (values['spawn-view'] && protocolPeer && viewer?.trace) {
+        report.evidence.spawnPeerKind = 'independent ordinary loopback WebSocket, not a second browser';
+        const paired = await report.check('browser and ordinary WebSocket peer share authoritative world', async () => {
+          await until('ordinary socket peer is live', () => protocolPeer.self?.alive, 7_000);
+          return sharedWorld(viewer, protocolPeer);
+        }).catch(() => null);
+        if (!paired) failed = true;
+        else {
+          if (!await checkInitialRenderedView(report, viewer, protocolPeer)) failed = true;
+          if (!entryOnly) await report.check(`${viewer.kind} browser input confirmed by ordinary WebSocket peer`, () =>
+            viewer === desktop ? desktopMoveAndFire(viewer, protocolPeer) : touchMoveAndFire(viewer, protocolPeer))
+            .catch(() => { failed = true; });
+        }
+      }
     }
-    if (desktop.trace) {
+    if (values['pause-fixture']) {
+      if (desktop?.trace && protocolPeer) {
+        report.evidence.rendererPause = {};
+        await report.check('browser keeps healthy socket after controlled renderer pause', () =>
+          rendererPauseFixture(desktop, protocolPeer, report.evidence.rendererPause)).catch(() => { failed = true; });
+      } else report.skip('browser keeps healthy socket after controlled renderer pause', 'Requires healthy loopback desktop join');
+    }
+    if (desktop?.trace && !entryOnly) {
       await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });
       await report.check('guest DOM accessibility baseline', () => auditGuestDom(desktop)).catch(() => { failed = true; });
-    } else report.skip('keyboard help and guest DOM checks', 'Requires a desktop guest');
-    if (values['disconnect-fixture'] && desktop.trace && touch.trace) {
+    } else report.skip('keyboard help and guest DOM checks', entryOnly ? 'Entry-only diagnostic' : 'Requires a desktop guest');
+    if (values['disconnect-fixture'] && desktop?.trace && touch?.trace) {
       await report.check('client recovers from injected loopback WebSocket disconnect', () => reconnectFixture(desktop, touch)).catch(() => { failed = true; });
     }
     if (values['guest-screenshots']) {
-      for (const client of [desktop, touch].filter(({ trace }) => trace)) {
+      for (const client of [desktop, touch].filter((candidate) => candidate?.trace)) {
         await report.check(`${client.kind} local guest screenshot capture`, async () => {
           await client.page.screenshot({ path: `${report.dir}/${client.kind}-guest.png`, timeout: 35_000 });
           return { filename: `${client.kind}-guest.png`, mode: 'loopback only' };
@@ -296,7 +500,10 @@ async function run() {
     process.stderr.write(`${humanSafeError(error)}\n`);
     process.exitCode = 1;
   } finally {
-    try { await browser?.close(); } finally { await report.finish(); }
+    protocolPeer?.close();
+    try { await report.finish(); } finally {
+      await Promise.allSettled(browsers.map((browser) => browser.close()));
+    }
   }
 }
 

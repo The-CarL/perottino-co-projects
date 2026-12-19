@@ -27,6 +27,10 @@ test('parses exact local/HTTPS origins and requires a handed-off public revision
   assert.throws(() => parseTarget({ origin: 'https://example.test/path', revision }), /bare origin/);
   assert.throws(() => parseTarget({ origin: 'https://example.test', local: true }), /loopback/);
   assert.throws(() => parseTarget({ origin: 'http://example.test', revision }), /public HTTPS/);
+  const game = 'https://game.apps.co.carloperottino.com';
+  assert.match(parseTarget({ origin: game, revision, 'staged-alb': 'owned-alb-example.us-east-1.elb.amazonaws.com' }).mode, /not public DNS/);
+  assert.throws(() => parseTarget({ origin: 'https://example.test', revision, 'staged-alb': 'owned-alb-example.us-east-1.elb.amazonaws.com' }), /approved Iron Meridian/);
+  assert.throws(() => parseTarget({ origin: game, revision, 'staged-alb': 'wrong.example.test' }), /verified us-east-1 ALB/);
 });
 
 test('trace records only exact input acks and never needs frame disclosure for timing', () => {
@@ -41,4 +45,20 @@ test('trace records only exact input acks and never needs frame disclosure for t
   assert.equal(summary.inputToObservedAck.samples, 1);
   assert.equal(summary.invalidFrames, 0);
   assert.equal(decode('[]'), null);
+});
+
+test('trace pins the first own state for the initial pairing window', () => {
+  const trace = createArenaTrace();
+  trace.received('{"type":"welcome","id":"synthetic"}');
+  const state = (now, players) => JSON.stringify({ type: 'state', tick: now, now, players, shots: [] });
+  trace.received(state(10, [{ id: 'other' }]));
+  assert.equal(trace.firstOwnStateServerMs, null);
+  assert.equal(trace.firstOwnState, null);
+  const paired = [{ id: 'synthetic', deaths: 0 }, { id: 'other', deaths: 0 }];
+  trace.received(state(20, paired));
+  for (let now = 30; now < 220; now++) trace.received(state(now, [{ id: 'synthetic', deaths: 1 }]));
+  assert.equal(trace.firstOwnStateServerMs, 20);
+  assert.equal(trace.firstOwnState.now, 20);
+  assert.deepEqual(trace.firstOwnState.players, paired);
+  assert.equal(trace.states.some(({ frame }) => frame === trace.firstOwnState), false);
 });
