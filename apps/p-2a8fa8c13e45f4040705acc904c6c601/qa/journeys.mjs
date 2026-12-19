@@ -1,0 +1,296 @@
+import { parseArgs } from 'node:util';
+import { performance } from 'node:perf_hooks';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createRequire } from 'node:module';
+import { devices } from 'playwright-core';
+import { angleDistance, distance, elapsed, humanSafeError, launch, observePage, parseTarget, reportFor, requireCheck, summarizeTrace, until, verifyRevision } from './support.mjs';
+
+const { values } = parseArgs({ options: {
+  origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
+  evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
+  'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
+} });
+const require = createRequire(import.meta.url);
+
+const neutral = ({ mx, my, fire }) => mx === 0 && my === 0 && fire === false;
+const after = (entries, start) => entries.filter(({ at }) => at >= start).map(({ frame }) => frame);
+const isSelf = (trace) => trace.self()?.alive;
+const ownShot = (state, id) => state.shots.some((shot) => shot.owner === id)
+  || state.events?.some((event) => event.kind === 'fire' && event.actor === id);
+
+async function join(client, report) {
+  const { page, observer, origin } = client;
+  const start = performance.now();
+  const response = await page.goto(origin, { waitUntil: 'commit', timeout: 25_000 });
+  requireCheck(response?.ok() && new URL(page.url()).origin === origin, 'Guest navigation must succeed without leaving the game origin');
+  const connection = page.locator('#connection');
+  const deploy = page.locator('#deploy-button');
+  let domReady = false;
+  page.once('domcontentloaded', () => { domReady = true; });
+  if (!values['zero-click']) domReady = await page.evaluate(() => document.readyState !== 'loading');
+  const initial = await until(values['zero-click'] ? 'automatic guest welcome without a click' : 'guest ready state or accessible single deploy action', async () => {
+    if (observer.current?.welcome) return 'automatic';
+    if (!values['zero-click'] && domReady && await deploy.isVisible() && await deploy.isEnabled()) {
+      const state = await connection.getAttribute('data-state', { timeout: 750 }).catch(() => null);
+      if (!state || state === 'standby') return 'deploy';
+    }
+  }, 100_000);
+  let actionAt;
+  if (initial === 'deploy') {
+    actionAt = performance.now();
+    await deploy.click({ timeout: 6_000 });
+  }
+  const trace = await until('welcome and own authoritative state', () => {
+    const current = observer.current;
+    return current?.welcome && current.self() && current;
+  }, 25_000);
+  const wireReadyMs = elapsed(start);
+  await until('connection UI ready after welcome and state', async () => await connection.getAttribute('data-state', { timeout: 1_000 }).catch(() => null) === 'ready', 15_000);
+  const readyMs = elapsed(start);
+  const canvas = page.locator('#world canvas');
+  requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
+  const viewport = await page.evaluate(() => ({ innerWidth, innerHeight, scrollWidth: document.documentElement.scrollWidth }));
+  requireCheck(viewport.scrollWidth <= viewport.innerWidth + 1, 'Guest view overflows horizontally');
+  const canvasSize = await canvas.evaluate((el) => ({ width: el.width, height: el.height }));
+  requireCheck(canvasSize.width > 64 && canvasSize.height > 64, 'Canvas did not initialize a play-sized render surface');
+  requireCheck(trace.welcome.map?.width > 0 && trace.welcome.map?.height > 0 && trace.welcome.tickRate > 0, 'Invalid welcome: no usable map or tick rate');
+  requireCheck(observer.details.wrongSocketEndpoint === 0 && observer.details.otherOrigins === 0, 'Guest arena unexpectedly requested another origin or socket endpoint');
+  requireCheck(observer.details.failedSameOriginAssets === 0, 'Guest arena assets failed to load');
+  requireCheck(observer.details.pageErrors === 0, 'Guest arena raised an uncaught page error');
+  client.trace = trace;
+  if (values['guest-screenshots']) await page.screenshot({ path: `${report.dir}/${client.kind}-guest.png`, timeout: 35_000 });
+  requireCheck(!values['zero-click'] || initial === 'automatic', 'Guest entry required a deploy action despite the zero-click release gate');
+  return { joinActions: initial === 'automatic' ? 0 : 1, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
+}
+
+function sameTick(left, right, filter, since = -Infinity) {
+  const peers = new Map(right.states.filter(({ at }) => at >= since).map(({ frame }) => [frame.tick, frame]));
+  for (const { frame, at } of left.states.toReversed()) {
+    if (at < since) break;
+    const counterpart = peers.get(frame.tick);
+    if (counterpart && filter(frame, counterpart)) return { frame, counterpart };
+  }
+}
+const player = (state, id) => state.players.find((entry) => entry.id === id);
+const sharedPose = (a, b, ids) => ids.every((id) => {
+  const left = player(a, id);
+  const right = player(b, id);
+  return left && right && distance(left, right) < 1e-6 && left.hp === right.hp && left.alive === right.alive;
+});
+
+async function sharedWorld(desktop, mobile) {
+  const a = desktop.trace.welcome.id;
+  const b = mobile.trace.welcome.id;
+  requireCheck(a && b && a !== b, 'The two fresh contexts did not receive distinct participants');
+  const matched = await until('same authoritative tick with both human players in both independent contexts', () => sameTick(desktop.trace, mobile.trace, (p, q) => sharedPose(p, q, [a, b])), 10_000);
+  const { frame } = matched;
+  const bots = frame.players.filter((entry) => entry.bot === true).length;
+  requireCheck([player(frame, a), player(frame, b)].every((entry) => entry.bot === false), 'Own guest participants are not both marked human');
+  return { distinctHumanParticipants: true, matchingTick: true, bots, configuredBots: frame.config?.botCount ?? desktop.trace.welcome.config?.botCount ?? null };
+}
+
+async function desktopMoveAndFire(desktop, mobile) {
+  const { trace, page } = desktop;
+  const id = trace.welcome.id;
+  for (const key of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
+    await until('desktop guest alive', () => isSelf(trace), 16_000);
+    const before = trace.self();
+    const start = performance.now();
+    await page.keyboard.down(key);
+    try { await delay(460); } finally { await page.keyboard.up(key); }
+    const moved = await until('peer snapshot of moving desktop guest', () => {
+      const inputs = after(trace.inputs, start);
+      if (!inputs.some(({ mx, my }) => Math.hypot(mx, my) > 0.5)) return;
+      return sameTick(trace, mobile.trace, (left, right) => {
+        const own = player(left, id);
+        return own?.alive && distance(own, before) > 0.7 && sharedPose(left, right, [id]);
+      }, start);
+    }, 1_500).catch(() => null);
+    if (!moved) continue;
+    const lifted = performance.now();
+    await until('desktop sends neutral after key release', () => after(trace.inputs, lifted).some(neutral), 1_500);
+    const canvas = await page.locator('#world canvas').boundingBox();
+    requireCheck(canvas, 'No mouse aim surface');
+    await page.mouse.move(canvas.x + canvas.width * 0.29, canvas.y + canvas.height * 0.5);
+    await delay(180);
+    const firstAim = trace.inputs.at(-1)?.frame.aim;
+    const aimedAt = performance.now();
+    await page.mouse.move(canvas.x + canvas.width * 0.71, canvas.y + canvas.height * 0.52);
+    const aim = await until('pointer movement changes desktop aim', () => after(trace.inputs, aimedAt)
+      .find((i) => Number.isFinite(i.aim) && Number.isFinite(firstAim) && angleDistance(i.aim, firstAim) > 0.3), 3_000);
+    await until('peer observes authoritative desktop turret aim', () => {
+      const entry = player(mobile.trace.latest, id);
+      return entry?.alive && angleDistance(entry.aim, aim.aim) < 0.25;
+    }, 3_000);
+    const firedAt = performance.now();
+    await page.keyboard.down('Space');
+    try {
+      await until('desktop fire control requests a shot', () => after(trace.inputs, firedAt).some((i) => i.fire === true), 3_000);
+      await until('independent mobile peer sees desktop-owned shot or fire event', () => after(mobile.trace.states, firedAt).some((s) => ownShot(s, id)), 4_000);
+    } finally { await page.keyboard.up('Space'); }
+    return { movementUnits: Math.round(distance(player(moved.frame, id), before) * 10) / 10, peerSawAim: true, peerSawShot: true };
+  }
+  requireCheck(false, 'Desktop keyboard did not move own tank in any tested direction in the peer world');
+}
+
+async function touchMoveAndFire(mobile, desktop) {
+  const { context, page, trace } = mobile;
+  const leftStick = page.locator('#move-stick');
+  const rightStick = page.locator('#aim-stick');
+  requireCheck(await leftStick.isVisible() && await rightStick.isVisible(), 'Touch movement and aim controls are not visible');
+  const left = await leftStick.boundingBox();
+  const right = await rightStick.boundingBox();
+  requireCheck(left && right && left.width >= 44 && right.width >= 44, 'Missing usable touch targets');
+  const point = (box, id, dx = 0, dy = 0) => ({ id, x: Math.round(box.x + box.width / 2 + dx), y: Math.round(box.y + box.height / 2 + dy), radiusX: 3, radiusY: 3 });
+  const move = point(left, 1);
+  const aim = point(right, 2);
+  const id = trace.welcome.id;
+  const cdp = await context.newCDPSession(page);
+  const dispatch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  try {
+    for (const [dirX, dirY] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+      await until('touch guest alive', () => isSelf(trace), 16_000);
+      const before = trace.self();
+      const start = performance.now();
+      const movedPoint = point(left, 1, dirX * left.width * 0.34, dirY * left.height * 0.34);
+      try {
+        await dispatch('touchStart', [move]);
+        await dispatch('touchMove', [movedPoint]);
+        await dispatch('touchStart', [movedPoint, aim]);
+        await dispatch('touchMove', [movedPoint, point(right, 2, -right.width * 0.34, -right.height * 0.12)]);
+        await delay(500);
+        await dispatch('touchMove', [movedPoint, point(right, 2, right.width * 0.34, right.height * 0.12)]);
+        await delay(680);
+      } finally { await dispatch('touchEnd', []); }
+      const lifted = performance.now();
+      await until('touch release clears movement and fire', () => after(trace.inputs, lifted).some(neutral), 2_000);
+      const inputs = after(trace.inputs, start);
+      requireCheck(inputs.some((i) => Math.hypot(i.mx, i.my) > 0.35 && i.fire === true), 'Two independent touch contacts failed to move and fire together');
+      const first = inputs.find((i) => i.fire === true && Number.isFinite(i.aim));
+      requireCheck(first && inputs.some((i) => i.fire === true && angleDistance(i.aim, first.aim) > 0.3), 'Dragging right touch did not change aim while firing');
+      const shot = await until('desktop peer sees touch-owned fire', () => after(desktop.trace.states, start).some((s) => ownShot(s, id)), 1_800).catch(() => false);
+      const moved = sameTick(trace, desktop.trace, (p, q) => {
+        const own = player(p, id);
+        return own?.alive && distance(own, before) > 0.7 && sharedPose(p, q, [id]);
+      }, start);
+      if (shot && moved) return { simultaneousContacts: 2, movementUnits: Math.round(distance(player(moved.frame, id), before) * 10) / 10, peerSawShot: true, clearedOnRelease: true };
+    }
+    requireCheck(false, 'Independent desktop never observed both effective touch movement and touch-owned fire');
+  } finally { await cdp.detach(); }
+}
+
+async function keyboardHelp(client) {
+  const { page, trace } = client;
+  const help = page.locator('#help-button');
+  const dialog = page.locator('#controls-dialog');
+  requireCheck(await help.isVisible(), 'No visible controls help');
+  requireCheck(await help.evaluate((el) => el.tabIndex >= 0), 'Controls help is not keyboard focusable');
+  await help.focus();
+  await page.keyboard.press('Enter');
+  await until('controls help opens from keyboard', () => dialog.isVisible(), 3_000);
+  const before = performance.now();
+  await page.keyboard.down('Space');
+  try { await delay(240); } finally { await page.keyboard.up('Space'); }
+  requireCheck(!after(trace.inputs, before).some((i) => i.fire === true), 'Game fires behind open controls dialog');
+  await page.keyboard.press('Escape');
+  await until('controls help dismisses from Escape', async () => !await dialog.isVisible(), 3_000);
+  const returned = await help.evaluate((el) => document.activeElement === el);
+  requireCheck(returned, 'Keyboard focus did not return to controls opener after dismissal');
+  return { openedByKeyboard: true, noFireBehindHelp: true, escapeCloses: true, focusRestored: true };
+}
+
+async function auditGuestDom(client) {
+  const source = await readFile(require.resolve('axe-core/axe.min.js'), 'utf8');
+  await client.page.evaluate(source);
+  const result = await client.page.evaluate(async () => {
+    const response = await globalThis.axe.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] },
+      resultTypes: ['violations', 'incomplete'],
+    });
+    const rules = (list) => list.map(({ id, nodes }) => ({ rule: id, count: nodes.length }));
+    return { violations: rules(response.violations), needsManualReview: rules(response.incomplete) };
+  });
+  requireCheck(result.violations.length === 0,
+    `Guest DOM accessibility failures: ${result.violations.map(({ rule, count }) => `${rule}(${count})`).join(', ')}`);
+  return { ...result, scope: 'DOM only; not canvas gameplay, assistive device or WCAG conformance' };
+}
+
+async function reconnectFixture(desktop, mobile) {
+  const old = desktop.trace;
+  const route = desktop.routedSockets.at(-1);
+  requireCheck(route && !old.closed, 'No live loopback connection to interrupt');
+  const startedAt = performance.now();
+  await route.close({ code: 1012, reason: 'Loopback QA service interruption' });
+  const recovered = await until('fresh authoritative guest rejoins without reloading', () => {
+    const current = desktop.observer.current;
+    if (!old.closed || !current?.welcome || current.welcome.id === old.welcome.id || !current.self()) return;
+    if (mobile.trace.closed || !mobile.trace.latest?.players.some(({ id }) => id === current.welcome.id)) return;
+    return current;
+  }, 15_000);
+  await until('reconnected UI ready', async () => await desktop.page.locator('#connection').getAttribute('data-state', { timeout: 750 }).catch(() => null) === 'ready', 5_000);
+  await until('reconnected guest sends neutral input', () => recovered.inputs.some(({ frame }) => neutral(frame)), 3_000);
+  return { reconnectMs: elapsed(startedAt), freshSocket: true, unchangedPeerSawRejoin: true, trigger: 'Playwright loopback disconnect, not infrastructure failure' };
+}
+
+async function run() {
+  const target = parseTarget(values);
+  requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
+  requireCheck(!values['disconnect-fixture'] || values.local, 'Injected disconnect is limited to loopback');
+  const report = await reportFor(target, 'browser', values.evidence);
+  let browser;
+  try {
+    report.evidence.release = await report.check('target revision', () => verifyRevision(target));
+    browser = await launch();
+    report.evidence.chromium = browser.version();
+    const { defaultBrowserType, ...phone } = devices['iPhone 13'];
+    const profiles = [['desktop', { viewport: { width: 1366, height: 768 } }],
+      ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: { width: 320, height: 568 } } : {}) }]];
+    const clients = {};
+    let failed = false;
+    for (const [kind, profile] of profiles) {
+      const context = await browser.newContext(profile);
+      const page = await context.newPage();
+      const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [] };
+      if (values['disconnect-fixture'] && kind === 'desktop') await page.routeWebSocket('**/play', (route) => {
+        client.routedSockets.push(route);
+        route.connectToServer();
+      });
+      clients[kind] = client;
+      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client, report)).catch(() => { failed = true; });
+    }
+    const { desktop, touch } = clients;
+    if (desktop.trace && touch.trace) {
+      const since = performance.now();
+      await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
+      await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
+      await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
+      await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
+        await delay(2_500);
+        const a = summarizeTrace(desktop.trace, since);
+        const b = summarizeTrace(touch.trace, since);
+        requireCheck(a.arrivals.samples >= 10 && b.arrivals.samples >= 10 && a.invalidFrames === 0 && b.invalidFrames === 0, 'Too few valid snapshots or malformed snapshots observed');
+        requireCheck(a.inputToObservedAck.samples >= 3 && b.inputToObservedAck.samples >= 3, 'Too few exact input acknowledgements observed');
+        return { desktop: a, touch: b };
+      }).catch(() => { failed = true; });
+    } else {
+      report.skip('mutual visibility, controls and cadence', 'Requires both browser clients to join');
+    }
+    if (desktop.trace) {
+      await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });
+      await report.check('guest DOM accessibility baseline', () => auditGuestDom(desktop)).catch(() => { failed = true; });
+    } else report.skip('keyboard help and guest DOM checks', 'Requires a desktop guest');
+    if (values['disconnect-fixture'] && desktop.trace && touch.trace) {
+      await report.check('client recovers from injected loopback WebSocket disconnect', () => reconnectFixture(desktop, touch)).catch(() => { failed = true; });
+    }
+    report.evidence.releaseAfter = await report.check('unchanged target revision after checks', () => verifyRevision(target)).catch(() => { failed = true; });
+    if (failed) process.exitCode = 1;
+  } catch (error) {
+    process.stderr.write(`${humanSafeError(error)}\n`);
+    process.exitCode = 1;
+  } finally {
+    try { await browser?.close(); } finally { await report.finish(); }
+  }
+}
+
+run().catch((error) => { process.stderr.write(`${humanSafeError(error)}\n`); process.exitCode = 1; });
