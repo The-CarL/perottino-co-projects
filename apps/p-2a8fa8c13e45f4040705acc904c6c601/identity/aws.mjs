@@ -6,12 +6,25 @@ import { DynamoDBDocumentClient, DeleteCommand, GetCommand, PutCommand, UpdateCo
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 
 const conditional = (err) => err.name === 'ConditionalCheckFailedException';
+const dynamoOperations = new Map([[GetCommand, 'GetItem'], [PutCommand, 'PutItem'], [UpdateCommand, 'UpdateItem'], [DeleteCommand, 'DeleteItem']]);
+
+async function sendAt(client, Command, params, operation) {
+  try {
+    return await client.send(new Command(params));
+  } catch (err) {
+    if (err?.name === 'AccessDeniedException' || err?.name === 'AccessDenied' || err?.name === 'UnauthorizedOperation') {
+      // Fixed operation names only. AWS errors and requests can contain sensitive data.
+      console.warn(`[identity] workload access denied: ${operation}`);
+    }
+    throw err;
+  }
+}
 
 /** Owned table, one partition key and no customer-query/filter endpoints. */
 export function createDynamoStore(table, options = {}) {
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({ maxAttempts: 3, requestHandler: { requestTimeout: 3500 }, ...options }));
   const additiveWrites = DynamoDBDocumentClient.from(new DynamoDBClient({ requestHandler: { requestTimeout: 3500 }, ...options, maxAttempts: 1 }));
-  const query = (Command, params) => client.send(new Command({ TableName: table, ...params }));
+  const query = (Command, params, writer = client) => sendAt(writer, Command, { TableName: table, ...params }, `dynamodb:${dynamoOperations.get(Command)}`);
   async function get(pk) { return (await query(GetCommand, { Key: { pk }, ConsistentRead: true })).Item; }
   async function insert(pk, row) {
     try { await query(PutCommand, { Item: { ...row, pk }, ConditionExpression: 'attribute_not_exists(pk)' }); return true; }
@@ -75,8 +88,8 @@ export function createDynamoStore(table, options = {}) {
         adds.push(`#${key} :${key}`);
       }
       // Never blindly replay an additive write whose result was lost after DynamoDB committed it.
-      await additiveWrites.send(new UpdateCommand({ TableName: table, Key: { pk }, UpdateExpression: `ADD ${adds.join(', ')}`, ConditionExpression: 'attribute_exists(pk)',
-        ExpressionAttributeNames: names, ExpressionAttributeValues: values }));
+      await query(UpdateCommand, { Key: { pk }, UpdateExpression: `ADD ${adds.join(', ')}`, ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeNames: names, ExpressionAttributeValues: values }, additiveWrites);
     },
     async writeConfig(pk, revision, config) {
       const now = new Date().toISOString();
@@ -100,7 +113,7 @@ export function createCognito({ pool, clientId, secretArn }) {
   const verify = CognitoJwtVerifier.create({ userPoolId: pool, tokenUse: 'id', clientId });
   let pendingSecret;
   function secret() {
-    if (!pendingSecret) pendingSecret = secrets.send(new GetSecretValueCommand({ SecretId: secretArn })).then(({ SecretString }) => {
+    if (!pendingSecret) pendingSecret = sendAt(secrets, GetSecretValueCommand, { SecretId: secretArn }, 'secretsmanager:GetSecretValue').then(({ SecretString }) => {
       if (typeof SecretString !== 'string' || SecretString.length < 16) throw Error('Invalid provider credential');
       return SecretString;
     }).catch((error) => { pendingSecret = undefined; throw error; });
