@@ -241,10 +241,12 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     return account;
   }
   async function revokeCurrentSession(req, token) {
+    let previousId;
     if (beforeLogout) {
       const clock = new AbortController();
       try {
         const session = await sessionFor(req);
+        previousId = session?.id;
         if (session) await Promise.race([
           beforeLogout({ id: session.id, sessionKey: session.sessionKey }),
           delay(2500, undefined, { signal: clock.signal }).then(() => { throw Error('Drain deadline'); }),
@@ -254,6 +256,7 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     }
     // Even if the game drain fails, never leave a cookie usable after a reported sign-out.
     await store.remove(sessionRow(token));
+    return previousId;
   }
   async function finishRecovery(key, attemptId, changed) {
     for (let round = 0; round < 3; round++) {
@@ -306,14 +309,21 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       const ownerAuthorized = id === adminSub && sha(verified.email) === ownerEmailHash;
       const latest = await store.get(epochRow(emailKey));
       if (latest?.recoveryId || (latest?.epoch ?? 0) !== epoch) error(409, 'The account changed during sign-in. Try again.');
-      let profile = await store.get(userRow(id));
+      const profileKey = userRow(id);
+      let profile = await store.get(profileKey);
       if (!profile) {
         const initial = baseProfile(id);
-        profile = (await store.insert(userRow(id), initial)) ? initial : await store.get(userRow(id));
+        profile = (await store.insert(profileKey, initial)) ? initial : await store.get(profileKey);
         if (!profile) throw Error('Profile not found after create');
       }
       const old = sessionToken(req);
-      if (old) await revokeCurrentSession(req, old);
+      const replacedId = old ? await revokeCurrentSession(req, old) : undefined;
+      if (replacedId === id) {
+        // An authenticated same-account replacement may have just saved gameplay
+        // progress. Return the committed profile rather than the pre-drain snapshot.
+        profile = await store.get(profileKey);
+        if (!profile) throw Error('Profile not found after session replacement');
+      }
       const token = randomBytes(32).toString('base64url');
       const duration = ownerAuthorized ? 3600 : 28_800;
       const session = { id, ownerAuthorized, emailKey, epoch, ttl: timestamp() + duration };
