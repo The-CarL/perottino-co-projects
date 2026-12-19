@@ -336,6 +336,44 @@ test('trusted ALB mode uses only its appended source and canonicalizes mapped IP
   await join(source('192.0.2.8, 198.51.100.1'));
 });
 
+test('HTTP sign-out drain fences the exact session and saves progress before revocation', async (t) => {
+  const writes = [];
+  let valid = true;
+  const { join, connect, game } = await fixture(t, {
+    sessionFor: async (req) => {
+      const key = req.headers['x-fixture-login'];
+      return key && (key !== 'first-login' || valid)
+        ? { id: 'drain-fixture', sessionKey: key, name: 'Verified Driver' } : null;
+    },
+    onStats: async (id, delta) => {
+      await sleep(80);
+      assert.equal(valid, true);
+      writes.push({ id, delta });
+    },
+  });
+  const login = (key) => ({ headers: { 'x-fixture-login': key } });
+  const signed = await join(login('first-login'));
+  await game.drainSession({ id: 'drain-fixture', sessionKey: 'other-login' });
+  assert.equal(game.status().humans, 1);
+  signed.send(frame(1, { fire: true }));
+  await signed.wait((packet) => packet.ack === 1 && packet.events.some((e) => e.kind === 'fire'));
+  const closed = once(signed.socket, 'close');
+  const verified = { id: 'drain-fixture', sessionKey: 'first-login' };
+  const drain = game.drainSession(verified);
+  assert.equal(game.drainSession(verified), drain);
+  assert.equal(game.status().humans, 0);
+  const earlyReconnect = connect(login('first-login'));
+  assert.match((await once(earlyReconnect, 'error'))[0].message, /Unexpected server response: 409/);
+  await drain;
+  valid = false;
+  assert.equal((await closed)[0], 1000);
+  assert.deepEqual(writes, [{ id: 'drain-fixture', delta: { shots: 1 } }]);
+  const guest = await join(login('first-login'));
+  assert.match((await guest.wait()).players.find((p) => p.id === guest.welcome.id).name, /^Guest \d+$/);
+  const renewed = await join(login('fresh-login'));
+  assert.equal((await renewed.wait()).players.find((p) => p.id === renewed.welcome.id).name, 'Verified Driver');
+});
+
 test('revoking a session also removes an authenticated socket left open', { timeout: 16000 }, async (t) => {
   let active = true;
   const writes = [];
