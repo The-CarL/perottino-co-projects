@@ -6,10 +6,10 @@ export function createEffects(scene) {
   const kinds={
     spark:{geo:new THREE.OctahedronGeometry(1,0),particles:[],count:96,opts:{toneMapped:false}},
     smoke:{geo:new THREE.IcosahedronGeometry(1,0),particles:[],count:90,opts:{transparent:true,opacity:.26,depthWrite:false}},
-    ring:{geo:new THREE.RingGeometry(.80,1,28),particles:[],count:32,opts:{side:THREE.DoubleSide,transparent:true,opacity:.68,depthWrite:false,toneMapped:false}},
+    ring:{geo:new THREE.RingGeometry(.80,1,28),particles:[],count:32,opts:{transparent:true,opacity:.68,depthWrite:false,toneMapped:false}},
   };
   for(const b of Object.values(kinds)){
-    b.mesh=new THREE.InstancedMesh(b.geo,new THREE.MeshBasicMaterial(b.opts),b.count);b.mesh.count=0;b.mesh.frustumCulled=false;
+    b.mesh=new THREE.InstancedMesh(b.geo,new THREE.MeshBasicMaterial(b.opts),b.count);b.mesh.count=0;b.mesh.visible=false;b.mesh.frustumCulled=false;
     b.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);scene.add(b.mesh);
   }
   function particle(kind,x,y,z,options) {
@@ -46,7 +46,7 @@ export function createEffects(scene) {
         tint.setHex(p.color).multiplyScalar(1-t*.65);
         b.mesh.setColorAt(index,tint);b.mesh.setMatrixAt(index,obj.matrix);b.particles[index++]=p;
       }
-      b.particles.length=index;b.mesh.count=index;
+      b.particles.length=index;b.mesh.count=index;b.mesh.visible=index>0;
       if(index){b.mesh.instanceMatrix.needsUpdate=true;b.mesh.instanceColor.needsUpdate=true;}
     }
   }

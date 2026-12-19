@@ -28,7 +28,7 @@ button:focus-visible,a:focus-visible{outline:2px solid var(--cyan);outline-offse
 .arena{height:calc(100dvh - 146px);min-height:510px;max-height:1100px;position:relative;isolation:isolate;overflow:hidden;border:1px solid var(--arena-line);background:radial-gradient(ellipse at 75% 35%,#917651,#5d4d3a 36%,#272625 81%);user-select:none}
 .world,.world canvas,.view-overlay,.frame-corners,.flash,.hud{position:absolute;inset:0;width:100%;height:100%}
 .world canvas{display:block;outline:none;touch-action:none}
-.view-overlay{pointer-events:none;background:linear-gradient(90deg,#111511f5 0%,#151915de 22%,#1a201857 49%,transparent 73%),linear-gradient(0deg,#17171499,transparent 32%),url("data:image/svg+xml,%3Csvg viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.84' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.13'/%3E%3C/svg%3E");opacity:1;transition:opacity .65s}
+.view-overlay{pointer-events:none;background:linear-gradient(90deg,#111511f5 0%,#151915de 22%,#1a201857 49%,transparent 73%),linear-gradient(0deg,#17171499,transparent 32%);opacity:1;transition:opacity .65s}
 .arena.is-live .view-overlay{background:radial-gradient(ellipse at 50% 50%,transparent 50%,#1b140c80);opacity:.7}
 .frame-corners,.hud,.flash{pointer-events:none}
 .frame-corners i{position:absolute;width:12px;height:12px;border-color:#efbf85b6;border-style:solid;border-width:0}

@@ -53,11 +53,19 @@ class Batch {
     if (top != null) this.face(rings.at(-1), top);
   }
 
-  geometry() {
+  geometry(compact=false) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
     g.computeVertexNormals();
+    if(compact){
+      const n=g.getAttribute('normal'), c=g.getAttribute('color');
+      for(let i=0;i<n.count;i++){
+        const v=.59+.88*Math.max(0,n.getY(i))+.12*Math.abs(n.getX(i));
+        c.setXYZ(i,c.getX(i)*v*1.05,c.getY(i)*v,c.getZ(i)*v*.94);
+      }
+      g.deleteAttribute('normal');
+    }
     g.computeBoundingBox();
     g.computeBoundingSphere();
     return g;
@@ -100,7 +108,7 @@ function tube(g, origin, profile, sides, axis, end, phase = Math.PI / sides) {
   g.stack(rings, profile.slice(1).map(p => p[2]), COMMON.shadow, end);
 }
 
-function runningGear(g, cyan, p) {
+function runningGear(g, cyan, p, compact) {
   // Lozenge-shaped closed belts; beveled shoulders expose the separate shoes.
   const profile = [
     [.028,-1.06], [.19,-1.43], [.43,-1.43], [.55,-1.19],
@@ -115,10 +123,10 @@ function runningGear(g, cyan, p) {
       ringAt(width/2-.025, 1), ringAt(width/2, .938),
     ], [COMMON.pad, COMMON.rubber, COMMON.pad], COMMON.tread, COMMON.tread);
 
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 14; i+=compact?2:1) {
       const z = -1.105 + i * .17;
       block(g,x,.556,z,width*.97,.035,.122,COMMON.tread,i%3 === 1 ? COMMON.pad : COMMON.tread);
-      block(g,x+sign*width*.49,.40,z,.033,.078,.124,COMMON.tread,COMMON.pad);
+      if(!compact)block(g,x+sign*width*.49,.40,z,.033,.078,.124,COMMON.tread,COMMON.pad);
     }
     for (const z of [-1.26,1.24]) {
       block(g,x,.493,z,width*.95,.055,.108,COMMON.tread,COMMON.pad);
@@ -127,6 +135,11 @@ function runningGear(g, cyan, p) {
     for (const [i,z] of [-1.155,-.71,-.24,.24,.71,1.16].entries()) {
       const r = i === 0 || i === 5 ? .151 : .174;
       const face = x + sign*(width/2);
+      if(compact){
+        const lo=sign>0?-.018:-.046, hi=sign>0?.046:.018;
+        tube(g,[face,.256,z],[[lo,r],[hi,r,COMMON.lower]],6,'x',COMMON.pad);
+        continue;
+      }
       const offsets = sign > 0
         ? [[-.018,r],[.017,r,COMMON.rubber],[.032,r*.86,COMMON.steel],[.032,r*.53,COMMON.lower],[.046,r*.47,COMMON.pad]]
         : [[-.046,r*.47],[-.032,r*.53,COMMON.pad],[-.032,r*.86,COMMON.lower],[-.017,r,COMMON.steel],[.018,r,COMMON.rubber]];
@@ -139,8 +152,8 @@ function runningGear(g, cyan, p) {
   }
 }
 
-function hull(g, glow, p, cyan) {
-  runningGear(g, cyan, p);
+function hull(g, glow, p, cyan, compact) {
+  runningGear(g, cyan, p, compact);
   const bevel = cyan ? .33 : .17;
   slab(g,0,0,[
     [.112,1.16,2.60,.14,bevel], [.33,1.56,2.89,.16,bevel],
@@ -276,18 +289,19 @@ const SKINS = {
   ember: {deck:0x68544c,edge:0x9d7562,paint:0xae462a,bright:0xe18053,dark:0x723c32,ink:0xf7c687},
 };
 const cache = new Map();
-function build(team, variant, skin) {
+function build(team, variant, skin, compact) {
   const cyan = team === 'cyan', p = {...FACTIONS[team],...SKINS[skin]};
   const base = new Batch(), baseGlow = new Batch(), head = new Batch();
   const headGlow = new Batch(), barrel = new Batch();
-  hull(base,baseGlow,p,cyan);
+  hull(base,baseGlow,p,cyan,compact);
   turretArmor(head,headGlow,p,cyan,variant);
   const reach = gun(barrel,p,cyan,variant);
-  const armor = new THREE.MeshLambertMaterial({vertexColors:true});
+  const Armor=compact?THREE.MeshBasicMaterial:THREE.MeshLambertMaterial;
+  const armor = new Armor({vertexColors:true});
   const optics = new THREE.MeshBasicMaterial({color:p.light,toneMapped:false});
   return {
     refs:0, reach, armor, optics,
-    geometry:[base,baseGlow,head,headGlow,barrel].map(batch => batch.geometry()),
+    geometry:[base,baseGlow,head,headGlow,barrel].map((batch,i)=>batch.geometry(compact&&i%2===0)),
   };
 }
 
@@ -299,14 +313,14 @@ function build(team, variant, skin) {
  * getObjectByName('muzzle') on barrel returns an Object3D at the bore opening.
  * dispose() detaches the tank and releases shared GPU assets when last in use.
  */
-export function createTank({team = 'amber', variant = 'standard', skin = 'desert'} = {}) {
+export function createTank({team = 'amber', variant = 'standard', skin = 'desert', compact=false} = {}) {
   team = team === 'cyan' ? 'cyan' : 'amber';
   variant = variant === 'scout' || variant === 'heavy' ? variant : 'standard';
   skin=Object.hasOwn(SKINS,skin)?skin:'desert';
-  const key = `${team}/${variant}/${skin}`;
+  const key = `${team}/${variant}/${skin}/${compact?'compact':'full'}`;
   let kit = cache.get(key);
   if (!kit) {
-    kit = build(team,variant,skin);
+    kit = build(team,variant,skin,compact);
     cache.set(key,kit);
   }
   kit.refs++;
