@@ -12,7 +12,11 @@ function playwright() {
   }
 }
 async function launch() {
-  return playwright().chromium.launch({ executablePath: process.env.IRON_CHROMIUM_PATH ?? '/usr/bin/chromium-headless-shell', headless: true, args: ['--no-sandbox'] });
+  // The UI smoke and the real game socket are independent. On a CPU-only worker,
+  // software-WebGL frames can starve the browser actionability/keyboard clock.
+  const graphics = process.env.IRON_IDENTITY_BROWSER_GRAPHICS === '1';
+  return playwright().chromium.launch({ executablePath: process.env.IRON_CHROMIUM_PATH ?? '/usr/bin/chromium-headless-shell',
+    headless: true, args: ['--no-sandbox', ...(graphics ? [] : ['--disable-gpu', '--disable-software-rasterizer'])] });
 }
 function accessible(page) {
   const dialog = page.getByRole('dialog');
@@ -35,6 +39,7 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
   const browser = await launch();
   const context = await browser.newContext({ viewport: { width: 390, height: 700 }, isMobile: true, hasTouch: true });
   const page = await context.newPage();
+  let step = 'open game account panel';
   page.setDefaultTimeout(8500);
   async function rememberSession() {
     for (const entry of await context.cookies(origin)) {
@@ -53,27 +58,35 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
     assert.equal(response.status(), 200);
     const form = accessible(page);
     await form.open();
+    step = 'recover from invalid credentials';
     await login(form, user.email, `Wrong-${randomUUID()}`);
     await form.dialog.getByRole('alert').getByText(/could not sign in/i).waitFor();
+    step = 'sign in and verify the private cookie';
     await login(form, user.email, user.password);
     await form.heading('Your account');
     await rememberSession();
     assert.equal(await form.button('Live operations').count(), 0);
+    step = 'customize and recycle the game session';
     await form.field('Operator skin').selectOption('ember');
     await form.field('Display name').fill('Browser Test Pilot');
     await form.button('Save profile').click();
     await form.dialog.getByRole('status').getByText(/^Profile saved\.$/).waitFor();
     assert.ok(await page.evaluate(() => window.__testIdentityTransitions >= 2));
     assert.ok(await form.dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+    step = 'reload after saving customization';
     await page.reload({ waitUntil: 'domcontentloaded' });
     await form.open();
     await form.heading('Your account');
     assert.equal(await form.field('Operator skin').inputValue(), 'ember');
     assert.equal(await form.field('Display name').inputValue(), 'Browser Test Pilot');
+    step = 'sign out and clear the browser cookie';
     await form.button('Sign out').click();
     await form.heading('Sign in');
     assert.equal((await context.cookies(origin)).some((cookie) => cookie.name === '__Host-iron-session'), false);
     assert.ok(await page.evaluate(() => window.__testIdentityTransitions >= 1));
+  } catch (error) {
+    // Keep the browser runner from echoing locator action detail (which can include credential inputs).
+    throw Object.assign(new Error('Browser account smoke failed'), { name: error.name, browserStep: step });
   } finally {
     try { await rememberSession(); } finally { await browser.close(); }
   }
