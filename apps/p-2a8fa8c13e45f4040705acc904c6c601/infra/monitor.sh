@@ -4,11 +4,13 @@
 set -euo pipefail
 exec python3 - "$@" <<'PY'
 import argparse
+from contextlib import nullcontext
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 
 class Refusal(Exception):
@@ -61,15 +63,17 @@ class AWS:
         command = ["aws", "--region", self.region, "--output", "json", "--no-cli-pager",
                    "--no-paginate", "--cli-connect-timeout", "5", "--cli-read-timeout", "10",
                    service, operation, *args]
-        if payload is not None:
-            command.extend(("--cli-input-json", "file:///dev/stdin"))
         try:
-            result = subprocess.run(
-                command, input=json.dumps(payload) if payload is not None else "",
-                capture_output=True, text=True, timeout=25,
-                env={**os.environ, "AWS_MAX_ATTEMPTS": "1", "AWS_CLI_AUTO_PROMPT": "off",
-                     "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true"},
-            )
+            with (tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") if payload is not None else nullcontext()) as data:
+                if data is not None:
+                    json.dump(payload, data)
+                    data.flush()
+                    command.extend(("--cli-input-json", "file://" + data.name))
+                result = subprocess.run(
+                    command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25,
+                    env={**os.environ, "AWS_MAX_ATTEMPTS": "1", "AWS_CLI_AUTO_PROMPT": "off",
+                         "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true"},
+                )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise Refusal(f"{context}: {type(error).__name__}; reconcile state before retrying") from None
         if result.returncode:

@@ -202,6 +202,11 @@ try {
   if (local) assert.ok(relogged.achievements.find(({ id }) => id === 'on-target').earned);
   await act(a, 'logout');
   await act(b, 'logout');
+  if (!local && process.argv.includes('--browser')) {
+    stage = 'public Chromium in-game account UI';
+    const { verifyBrowserAccount } = await import('./identity-browser.mjs');
+    await verifyBrowserAccount({ origin, user: ua, issuedKeys });
+  }
   stage = 'complete';
 } catch (err) {
   // Do not print SDK request payloads, cookies, passwords or test identities on failure.

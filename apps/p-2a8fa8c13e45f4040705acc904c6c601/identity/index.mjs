@@ -3,10 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isIP } from 'node:net';
 import { ranges, validateConfig } from '../config.mjs';
 import { createCognito, createDynamoStore } from './aws.mjs';
+import { OWNER_EMAIL_SHA } from './owner-policy.mjs';
 
 const COOKIE = '__Host-iron-session';
 const CONFIG_ROW = 'GAME#live';
-const OWNER_EMAIL_SHA = '66890ea4d6da0194804e94a5e62f0e46baed142f1db0a151b68253f2c6053073';
 const skins = Object.freeze([
   Object.freeze({ id: 'desert', label: 'Desert' }), Object.freeze({ id: 'carbon', label: 'Carbon' }),
   Object.freeze({ id: 'cobalt', label: 'Cobalt' }), Object.freeze({ id: 'ember', label: 'Ember' }),

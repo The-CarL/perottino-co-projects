@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Provision and record Iron Meridian's isolated ECS/ALB dependencies, using the task role."""
 import concurrent.futures
+from contextlib import contextmanager, nullcontext
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 
 HOST = 'game.apps.co.carloperottino.com'
@@ -15,15 +18,27 @@ REGION = 'us-east-1'
 VPC_CIDR = '10.80.0.0/16'
 SUBNETS = ('10.80.0.0/24', '10.80.1.0/24')
 PORT = 8080
+ALB_ATTRIBUTES = {
+    'idle_timeout.timeout_seconds': '180',
+    'routing.http.drop_invalid_header_fields.enabled': 'true',
+    'routing.http.xff_header_processing.mode': 'append',
+    'routing.http.xff_client_port.enabled': 'false',
+}
 
 
 def aws(service, action, params=None, *, query=None):
-    cmd = ['aws', '--region', REGION, '--no-cli-pager', '--output', 'json', service, action]
-    if params is not None:
-        cmd += ['--cli-input-json', json.dumps(params, separators=(',', ':'))]
+    cmd = ['aws', '--region', REGION, '--no-cli-pager', '--no-cli-auto-prompt',
+           '--cli-connect-timeout', '10', '--cli-read-timeout', '20', '--output', 'json', service, action]
     if query is not None:
         cmd += ['--query', query]
-    result = subprocess.run(cmd, text=True, capture_output=True)
+    # Older AWS CLI builds load file inputs multiple times; /dev/stdin is
+    # not rewindable. A private, removed-on-close file also avoids argv data.
+    with (tempfile.NamedTemporaryFile(mode='w', encoding='utf-8') if params is not None else nullcontext()) as payload:
+        if payload is not None:
+            json.dump(params, payload)
+            payload.flush()
+            cmd += ['--cli-input-json', 'file://' + payload.name]
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=70)
     if result.returncode != 0:
         raise RuntimeError(f'{service}:{action}: {result.stderr.strip()}')
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -53,6 +68,21 @@ def check_tags(actual, kind, *, lowercase=False):
 
 def spec(rtype, kind):
     return [{'ResourceType': rtype, 'Tags': tags(kind)}]
+
+
+@contextmanager
+def operation_lock(path):
+    if not __debug__:
+        raise SystemExit('Ownership checks require standard Python (no -O/PYTHONOPTIMIZE)')
+    path = Path(path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path) + '.lock', os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, 'w') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('Another operation is using this inventory; inspect before retrying') from None
+        yield path
 
 
 class Deployment:
@@ -210,8 +240,7 @@ class Deployment:
                 assert self.state['alb_dns'] == lb['DNSName']
         lb = self.ensure('alb', make_lb, verify_lb)
         attrs = {a['Key']: a['Value'] for a in aws('elbv2', 'describe-load-balancer-attributes', {'LoadBalancerArn': lb})['Attributes']}
-        wanted = {'idle_timeout.timeout_seconds': '180', 'routing.http.drop_invalid_header_fields.enabled': 'true'}
-        change = [{'Key': k, 'Value': v} for k, v in wanted.items() if attrs.get(k) != v]
+        change = [{'Key': k, 'Value': v} for k, v in ALB_ATTRIBUTES.items() if attrs.get(k) != v]
         if change:
             aws('elbv2', 'modify-load-balancer-attributes', {'LoadBalancerArn': lb, 'Attributes': change})
         def make_tg():
@@ -246,15 +275,16 @@ class Deployment:
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(f'Usage: {sys.argv[0]} INVENTORY.json')
-    deploy = Deployment(sys.argv[1])
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        jobs = [pool.submit(action) for action in (deploy.network, deploy.shared)]
-        errors = []
-        for job in jobs:
-            try:
-                job.result()
-            except Exception as e:
-                errors.append(str(e))
+    with operation_lock(sys.argv[1]) as inventory:
+        deploy = Deployment(inventory)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(action) for action in (deploy.network, deploy.shared)]
+            errors = []
+            for job in jobs:
+                try:
+                    job.result()
+                except Exception as e:
+                    errors.append(str(e))
     if errors:
         raise SystemExit('\n'.join(errors))
 
