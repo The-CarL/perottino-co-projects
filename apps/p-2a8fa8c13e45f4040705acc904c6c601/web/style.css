@@ -120,6 +120,32 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:21px
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.001s!important;transition-duration:.001s!important}}
 .reduce-motion *, .reduce-motion *::before, .reduce-motion *::after{animation-duration:.001s!important;transition-duration:.001s!important}
 
+/* Reserve the lower approach on portrait phones, including intermediate
+   heights that change as the browser chrome expands or collapses. */
+@media(orientation:portrait) and (max-width:650px) and (pointer:coarse),
+      (orientation:portrait) and (max-width:650px) and (any-pointer:coarse){
+  .arena.is-live .arena-tag{display:none}
+  .arena.is-live .match-score{top:8px;left:12px;transform:none}
+  .arena.is-live .match-score>div{min-width:44px;gap:4px;padding-inline:5px}
+  .arena.is-live .match-score .score-center{gap:2px}
+  .arena.is-live .match-score i{display:none}
+  .arena.is-live .unit,.arena.is-live .radar{top:49px;bottom:auto}
+  .arena.is-live .radar{padding:3px}
+  .arena.is-live .radar canvas{width:60px;height:44px}
+  .arena.is-live .rival-cue{
+    top:auto;bottom:18px;display:grid;grid-template-columns:auto auto;gap:1px 5px;
+    padding:3px 5px;font-size:9px;
+  }
+  .arena.is-live .rival-cue svg{grid-row:span 2}
+  .arena.is-live .kill-feed{
+    top:auto;bottom:58px;left:50%;right:auto;transform:translateX(-50%);
+    width:max-content;max-width:calc(100% - var(--stick) - var(--stick) - 44px);
+  }
+  .arena.is-live .kill-feed li:not(:first-child){display:none}
+}
+
 .field-controls-hint{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);text-align:center;padding:7px 12px;background:#101719e8;border:1px solid #f4d2a44d;color:#f4ead9;font:500 11px/1.3 var(--mono);white-space:nowrap}.field-controls-hint i{font-style:normal;color:var(--gold)}.hint-touch{display:none}
-@media(pointer:coarse),(any-pointer:coarse){.hint-touch{display:inline}.hint-desktop{display:none}.field-controls-hint{bottom:calc(var(--stick,105px) + 114px)}}
+/* Touch already has labeled sticks and the control strip; a second banner
+   over the field can cover the first human opponent. */
+@media(pointer:coarse),(any-pointer:coarse){.field-controls-hint{display:none}}
 @media(max-width:650px){.field-controls-hint{font-size:9px}}
