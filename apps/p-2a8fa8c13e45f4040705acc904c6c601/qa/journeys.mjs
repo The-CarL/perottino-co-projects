@@ -192,8 +192,13 @@ async function keyboardHelp(client) {
   await page.keyboard.down('Space');
   try { await delay(240); } finally { await page.keyboard.up('Space'); }
   requireCheck(!after(trace.inputs, before).some((i) => i.fire === true), 'Game fires behind open controls dialog');
+  await dialog.evaluate((el) => {
+    el.dataset.qaDidClose = 'no';
+    el.addEventListener('close', () => { el.dataset.qaDidClose = 'yes'; }, { once: true });
+  });
   await page.keyboard.press('Escape');
-  await until('controls help dismisses from Escape', async () => !await dialog.isVisible(), 3_000);
+  await until('controls close event runs after Escape', async () => !await dialog.isVisible()
+    && await dialog.getAttribute('data-qa-did-close', { timeout: 750 }) === 'yes', 3_000);
   const returned = await help.evaluate((el) => document.activeElement === el);
   requireCheck(returned, 'Keyboard focus did not return to controls opener after dismissal');
   return { openedByKeyboard: true, noFireBehindHelp: true, escapeCloses: true, focusRestored: true };
@@ -296,7 +301,7 @@ async function run() {
     process.stderr.write(`${humanSafeError(error)}\n`);
     process.exitCode = 1;
   } finally {
-    try { await browser?.close(); } finally { await report.finish(); }
+    try { await report.finish(); } finally { await browser?.close(); }
   }
 }
 
