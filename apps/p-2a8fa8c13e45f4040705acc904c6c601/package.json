@@ -5,5 +5,5 @@
   "type": "module",
   "engines": {"node": ">=22"},
   "scripts": {"start": "node app.mjs", "test": "node --test test/*.test.mjs"},
-  "dependencies": {"three": "0.184.0", "ws": "8.21.0"}
+  "dependencies": {"three": "0.184.0", "ws": "8.23.4"}
 }
