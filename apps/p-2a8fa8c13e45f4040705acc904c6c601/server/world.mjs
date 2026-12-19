@@ -2,6 +2,7 @@ import { defaults, ranges } from '../config.mjs';
 import { map as arena } from './arena.mjs';
 import { circleFree, moveCircle, firstWall, firstCircle } from './geometry.mjs';
 import { buildNavigation } from './navigation.mjs';
+import { arrivalCandidates, botClearance, findArrival } from './arrival.mjs';
 
 export const TICK_RATE = 30;
 export const TICK_MS = 1000 / TICK_RATE;
@@ -11,6 +12,7 @@ const DT = 1 / TICK_RATE;
 const SHOT_RADIUS = 0.19;
 const SHOT_LIFETIME = 3000;
 const SHIELD_MS = 1100;
+const ARRIVAL_WINDOW_MS = 60000;
 const BOTS = [
   'Rivet', 'Cinder', 'Vesper', 'Switchback', 'Silt', 'Anvil', 'Glint', 'Rook',
   'Junction', 'Quarry', 'Volt', 'Rime', 'Sable', 'Dune', 'Forge', 'Flint',
@@ -69,6 +71,7 @@ export class Battlefield {
     this.botCount = 0;
     this.waypoint = buildNavigation(map, TANK_RADIUS);
     this.spawns = [];
+    this.arrivalAnchors = new WeakMap();
     const columns = Math.max(2, Math.floor(map.width / 12));
     const rows = Math.max(2, Math.floor(map.height / 12));
     for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
@@ -101,6 +104,7 @@ export class Battlefield {
       x: this.map.width / 2, y: this.map.height / 2, a: 0, aim: 0,
       vx: 0, vy: 0, hp: 0, alive: false, kills: 0, deaths: 0,
       respawnAt: this.time, shieldUntil: 0, nextFire: this.time,
+      firstSpawnAt: -Infinity, arrivalPaired: false,
       input: zero, inputAt: -Infinity, ack: 0, playedTicks: 0,
       thinkAt: 0, goal: null, target: null, course: 0, strafe: 1,
     };
@@ -135,24 +139,50 @@ export class Battlefield {
 
   spawn(p) {
     const enemies = [...this.players.values()].filter((other) => other !== p && other.alive);
-    let chosen;
-    let score = -Infinity;
-    for (const point of this.spawns) {
-      let nearest = Infinity;
-      let exposed = 0;
-      for (const other of enemies) {
-        const d = dist(point, other);
-        nearest = Math.min(nearest, d);
-        if (d < 18 && firstWall(point.x, point.y, other.x, other.y, this.map) === Infinity) {
-          exposed += 18 - d;
+    const first = !p.bot && p.firstSpawnAt === -Infinity;
+    const humans = first ? [...this.players.values()].filter((other) => other !== p && !other.bot) : [];
+    const lone = humans.length === 1 ? humans[0] : null;
+    const readyLone = lone?.alive && !lone.arrivalPaired && this.time - lone.firstSpawnAt <= ARRIVAL_WINDOW_MS;
+    const bots = first && humans.length <= 1 ? enemies.filter((other) => other.bot) : [];
+    let chosen = readyLone && botClearance(lone, bots, this.map)
+      ? findArrival(arrivalCandidates(lone, this.map, TANK_RADIUS), bots, this.map, this.random) : null;
+    const partner = chosen ? lone : null;
+    if (!chosen) {
+      let score = -Infinity, anchorScore = -Infinity, anchor;
+      for (const point of this.spawns) {
+        let nearest = Infinity;
+        let exposed = 0;
+        for (const other of enemies) {
+          const d = dist(point, other);
+          nearest = Math.min(nearest, d);
+          if (d < 18 && firstWall(point.x, point.y, other.x, other.y, this.map) === Infinity) {
+            exposed += 18 - d;
+          }
+        }
+        if (nearest < TANK_RADIUS * 2 + 0.5) continue;
+        // Avoid spawn traps, without placing new players miles from the action.
+        const value = Math.min(nearest, p.bot ? 28 : 22) - exposed * 1.25 + this.random() * 8;
+        if (value > score) { chosen = point; score = value; }
+        if (first && humans.length === 0 && value > anchorScore && botClearance(point, bots, this.map)) {
+          let options = this.arrivalAnchors.get(point);
+          if (!options) {
+            options = arrivalCandidates(point, this.map, TANK_RADIUS);
+            this.arrivalAnchors.set(point, options);
+          }
+          if (options.some((next) => botClearance(next, bots, this.map))) {
+            anchor = point;
+            anchorScore = value;
+          }
         }
       }
-      if (nearest < TANK_RADIUS * 2 + 0.5) continue;
-      // Avoid spawn traps, without placing new players miles from the action.
-      const value = Math.min(nearest, p.bot ? 28 : 22) - exposed * 1.25 + this.random() * 8;
-      if (value > score) { chosen = point; score = value; }
+      chosen = anchor ?? chosen;
     }
     if (!chosen) { p.respawnAt = this.time + 500; return false; }
+    if (first) p.firstSpawnAt = this.time;
+    if (partner) {
+      p.arrivalPaired = true;
+      partner.arrivalPaired = true;
+    }
     const heading = Math.atan2(this.map.height / 2 - chosen.y, this.map.width / 2 - chosen.x);
     p.x = chosen.x;
     p.y = chosen.y;
