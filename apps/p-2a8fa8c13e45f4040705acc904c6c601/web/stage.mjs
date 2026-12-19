@@ -222,7 +222,9 @@ export function createStage(container) {
   const compact=software||navigator.deviceMemory<=2||((coarse||!debug)&&navigator.hardwareConcurrency<=4);
   const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false});
   const dprCeiling=Math.min(devicePixelRatio||1,software?.72:compact?1:coarse?1.35:1.65);
-  const pixelBudget=software?235000:compact?440000:2500000;
+  // A software renderer shares CPU time with the input and compositor. Cap
+  // its backing buffer without shrinking the CSS arena, HUD, or hit targets.
+  const pixelBudget=software?120000:compact?440000:2500000;
   let maxRatio=dprCeiling, ratio=maxRatio, slowFrames=0, fastFrames=0, lastDraw=-Infinity;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.16;
   renderer.outputColorSpace=THREE.SRGBColorSpace;container.replaceChildren(renderer.domElement);
