@@ -8,12 +8,15 @@ const $=id=>document.getElementById(id);
 export function startClient(link,audio,accountReduced) {
 const arena=$('arena'), brief=$('brief'), hud=$('hud'), message=$('field-message');
 const minimap=$('minimap'), mc=minimap.getContext('2d');
+const radarLabel=$('radar-label'), rivalCue=$('rival-cue'), rivalBearing=$('rival-bearing');
+const rivalProjection=new THREE.Vector3();
+const compass=['E','SE','S','SW','W','NW','N','NE'];
 const motion=matchMedia('(prefers-reduced-motion:reduce)');
 const defined=(n,def)=>Number.isFinite(n)?n:def;
 let stage, controls, fx, id=null, map=null, welcome=null, latest=null, reception=0;
 let stateName='standby', tank=null, input=null;
 let lastFrame=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
-let cfg={}, vibration=0, worldLost=false, motionReduced=false, controlsTimer=0;
+let cfg={}, vibration=0, worldLost=false, motionReduced=false, controlsTimer=0, cueAngle;
 const tanks=new Map(), shots=new Map(), eventIds=new Set(), events=[];
 const hpBar=$('health-bar').firstElementChild, weapon=$('weapon');
 const shipColor=local=>local?0x82e0ca:0xebad6b;
@@ -38,7 +41,7 @@ fx=createEffects(stage.scene);
 controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
 updateMotion();motion.addEventListener('change',updateMotion);
 stage.canvas.addEventListener('webglcontextlost',e=>{
-  e.preventDefault();worldLost=true;neutral();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');
+  e.preventDefault();worldLost=true;hideRivalCue();neutral();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');
   if(enteredAt)field('Graphics interrupted','Waiting for your browser to restore WebGL.');
 });
 stage.canvas.addEventListener('webglcontextrestored',()=>{
@@ -82,7 +85,7 @@ function createMarker(local) {
 function clearWorld(){
   for(const [key,t] of tanks)destroyTank(t,key);
   for(const s of shots.values())stage?.scene.remove(s.view);shots.clear();events.length=0;eventIds.clear();
-  latest=null;input=null;id=null;tank=null;reception=0;lastLocalFire=-Infinity;$('kill-feed').replaceChildren();
+  latest=null;input=null;id=null;tank=null;reception=0;lastScout=0;lastLocalFire=-Infinity;hideRivalCue();$('kill-feed').replaceChildren();
 }
 function addTank(p){
   const local=p.id===id;
@@ -121,7 +124,7 @@ function trackState(frame,now) {
     controls.setEnabled(!worldLost&&stateName==='ready');
     if(aliveBefore===false)audio.cue('ready',.67);
   }else if(!mine.alive&&aliveBefore) {
-    clearInput();controls.setEnabled(false);audio.cue('loss',.61);
+    hideRivalCue();clearInput();controls.setEnabled(false);audio.cue('loss',.61);
   }
   if(mine.alive&&Number.isFinite(priorHp)&&mine.hp<priorHp){flashUntil=now+95;vibration=.15;}
   const existing=new Set();
@@ -205,6 +208,34 @@ document.addEventListener('visibilitychange',()=>{
   if(document.hidden)neutral();else{clearInput();link.resumeAudio();}
 });
 
+function hideRivalCue(){if(rivalCue&&!rivalCue.hidden)rivalCue.hidden=true;}
+function updateRivalCue(rival){
+  // A rolling release can briefly serve the preceding HTML with this module.
+  if(!rivalCue||!rivalBearing)return;
+  if(!rival||!tank.alive||stateName!=='ready'||!link.live()){hideRivalCue();return;}
+  // Test the displayed hull against the drawn camera, not raw world
+  // distance: a nearby contact can already be clipped in a tall viewport.
+  const {x,z}=rival.pivot.position;
+  rivalProjection.set(x,.9,z).project(stage.camera);
+  if(Math.abs(rivalProjection.x)<.87&&rivalProjection.y>-.76&&rivalProjection.y<.77){
+    hideRivalCue();return;
+  }
+  const dx=rival.p.x-tank.x,dy=rival.p.y-tank.y;
+  const angle=Math.atan2(dy,dx), direction=compass[(8+Math.round(angle/(Math.PI/4)))%8];
+  const distance=Math.round(Math.hypot(dx,dy)), degrees=Math.round(angle*180/Math.PI);
+  const caption=`${direction} · ${distance}u`;
+  if(rivalBearing.textContent!==caption){
+    rivalBearing.textContent=caption;rivalCue.setAttribute('aria-label',`Rival ${direction}, ${distance} units away`);
+  }
+  if(cueAngle!==degrees){cueAngle=degrees;rivalCue.style.setProperty('--bearing',`${degrees}deg`);}
+  if(rivalCue.hidden)rivalCue.hidden=false;
+}
+function mapRival(x,y,tracked){
+  const r=tracked?5.4:4.2;
+  mc.beginPath();mc.moveTo(x,y-r);mc.lineTo(x+r,y);mc.lineTo(x,y+r);mc.lineTo(x-r,y);mc.closePath();
+  mc.strokeStyle='#0d1516';mc.lineWidth=2.5;mc.stroke();
+  mc.fillStyle=tracked?'#ffedcd':'#f9bc82';mc.fill();
+}
 function scan(now){
   if(!mc||!map||!latest||now-lastScout<105)return;
   lastScout=now;const sx=minimap.width/map.width,sy=minimap.height/map.height;
@@ -213,15 +244,30 @@ function scan(now){
   for(let z=1;z<5;z++){mc.beginPath();mc.moveTo(minimap.width*z/5,0);mc.lineTo(minimap.width*z/5,minimap.height);mc.moveTo(0,minimap.height*z/5);mc.lineTo(minimap.width,minimap.height*z/5);mc.stroke();}
   mc.fillStyle='#74746a';
   for(const o of map.obstacles)mc.fillRect((o.x-o.w*.5)*sx,(o.y-o.h*.5)*sy,o.w*sx,o.h*sy);
-  let n=0;
-  for(const p of latest.players){
-    if(!p.alive)continue;
-    if(p.id!==id)n++;
-    mc.fillStyle=p.id===id?'#a2f9df':p.bot?'#e9a969':'#ffd2a0';
-    mc.beginPath();mc.arc(p.x*sx,p.y*sy,p.id===id?3.55:p.bot?2.1:2.8,0,Math.PI*2);mc.fill();
-    if(p.id===id){mc.strokeStyle='#a2f9df';mc.beginPath();mc.moveTo(p.x*sx,p.y*sy);mc.lineTo(p.x*sx+8*Math.cos(p.aim),p.y*sy+8*Math.sin(p.aim));mc.stroke();}
+  let n=0, nearest=null, best=Infinity;
+  const rivals=[];
+  for(const view of tanks.values()){
+    const p=view.p;
+    if(!p.alive||view.local)continue;
+    n++;
+    if(p.bot!==false){
+      mc.fillStyle='#e9a969';mc.beginPath();mc.arc(p.x*sx,p.y*sy,2.1,0,Math.PI*2);mc.fill();
+    }else{
+      rivals.push(p);
+      const d=(p.x-tank.x)**2+(p.y-tank.y)**2;
+      if(d<best){nearest=view;best=d;}
+    }
   }
+  for(const p of rivals)if(p!==nearest.p)mapRival(p.x*sx,p.y*sy,false);
+  if(nearest)mapRival(nearest.p.x*sx,nearest.p.y*sy,true);
+  if(tank.alive){
+    const x=tank.x*sx,y=tank.y*sy;
+    mc.fillStyle='#a2f9df';mc.beginPath();mc.arc(x,y,3.55,0,Math.PI*2);mc.fill();
+    mc.strokeStyle='#a2f9df';mc.lineWidth=1;mc.beginPath();mc.moveTo(x,y);mc.lineTo(x+8*Math.cos(tank.aim),y+8*Math.sin(tank.aim));mc.stroke();
+  }
+  if(radarLabel)setText(radarLabel,nearest?'◆ RIVAL':'TACTICAL GRID');
   setText($('round-time'),n);setText($('round-phase'),n===1?'CONTACT':'CONTACTS');
+  updateRivalCue(nearest);
 }
 function renderHUD(now) {
   if(!latest||!tank)return;
@@ -238,7 +284,6 @@ function renderHUD(now) {
   }
   if(feedUntil&&feedUntil<=now){$('kill-feed').replaceChildren();feedUntil=0;}
   $('flash').classList.toggle('is-hit',!motionReduced&&now<flashUntil);
-  scan(now);
 }
 function updateScene(now,dt){
   const timely=v=>1-Math.exp(-dt*v);
@@ -277,6 +322,7 @@ function animate(now){
   if(enteredAt||link.live()){
     stage.draw(dt,visualTank,motionReduced?0:vibration,now);
     if(stateName!=='ready'&&link.live())markReady(performance.now());
+    if(stateName==='ready')scan(now);
   }
 }
 requestAnimationFrame(animate);
@@ -284,6 +330,6 @@ return {
   phase:setPhase,state:receive,neutral,
   motion(value){accountReduced=value;updateMotion();},
   pulse(now){transmit(false,now);},
-  dropped(){clearInput();controls.setEnabled(false);},
+  dropped(){hideRivalCue();clearInput();controls.setEnabled(false);},
 };
 }

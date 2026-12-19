@@ -40,9 +40,10 @@
     <div class="lobby-index" aria-hidden="true"><span>MERIDIAN INDUSTRIAL ZONE</span><span id="lobby-coords">GRID 07 / NORTH YARD</span></div>
     <div class="hud" id="hud" hidden>
       <div class="match-score" id="match-score" aria-label="Match score"><div class="score-blue"><i></i><span>KILLS</span><b id="score-a">0</b></div><div class="score-center"><b id="round-time">--:--</b><span id="round-phase">LIVE</span></div><div class="score-gold"><b id="score-b">0</b><span>LOSSES</span><i></i></div></div>
+      <div class="rival-cue" id="rival-cue" role="img" hidden><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 8h11M8 3l5 5-5 5"/></svg><b>RIVAL</b><span id="rival-bearing"></span></div>
       <ul id="kill-feed" class="kill-feed" aria-label="Elimination feed"></ul>
       <div class="unit" aria-label="Your tank status"><div class="unit-title"><span>ARMOR INTEGRITY</span><b><span id="health">100</span><small>%</small></b></div><div class="bar" id="health-bar"><i></i></div><div class="unit-foot"><span id="tank-id">LOCAL UNIT</span><span id="weapon" data-state="ready">● CANNON READY</span></div></div>
-      <div class="radar" aria-hidden="true"><div class="radar-title">TACTICAL GRID<span>▲ N</span></div><canvas id="minimap" width="144" height="112"></canvas></div>
+      <div class="radar" aria-hidden="true"><div class="radar-title"><b id="radar-label">TACTICAL GRID</b><span>▲ N</span></div><canvas id="minimap" width="144" height="112"></canvas></div>
       <div id="field-controls-hint" class="field-controls-hint" hidden><span class="hint-desktop">WASD to drive <i>·</i> Mouse to aim <i>·</i> Click to fire</span><span class="hint-touch">Left stick drives <i>·</i> Right stick aims and fires</span></div>
       <div class="reticle" id="reticle" aria-hidden="true"></div>
     </div>
@@ -66,6 +67,7 @@
   <div class="kicker"><span></span> FIELD MANUAL</div><h2 id="controls-title">Drive. Aim. Fire.</h2>
   <p>Move your hull and aim your turret independently. Use the refinery’s cover to break line of sight.</p>
   <dl><dt>Desktop</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys to drive. Point to aim and hold left click or <kbd>Space</kbd> to fire. <kbd>J</kbd> / <kbd>L</kbd> aim without a mouse.</dd><dt>Touch</dt><dd>Left stick to drive. Drag the right stick to aim and fire. Lift it to stop firing; you can keep driving.</dd></dl>
+  <p>Diamonds on the grid mark other players. The RIVAL arrow points toward the closest living player if they’re offscreen or near the edge of your view.</p>
 </dialog>
 <noscript><p class="noscript">Iron Meridian needs JavaScript and WebGL 2. Enable JavaScript to play.</p></noscript>
 </body>
