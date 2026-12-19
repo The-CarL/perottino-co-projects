@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from probe import probe
-from provision import APP, HOST, ORIGIN, PORT, REGION, Deployment, aws, check_tags, env, tags
+from provision import ALB_ATTRIBUTES, APP, HOST, ORIGIN, PORT, REGION, Deployment, aws, check_tags, env, operation_lock, tags
 
 IDENTITY_KEYS = {'IRON_IDENTITY_POOL_ID', 'IRON_IDENTITY_CLIENT_ID', 'IRON_IDENTITY_CLIENT_SECRET_ARN',
                  'IRON_IDENTITY_TABLE', 'IRON_IDENTITY_TRUST_ALB'}
@@ -57,6 +57,9 @@ def confirm_bindings(s):
     assert a['State']['Code'] == 'active' and a['VpcId'] == s['vpc'] and a['DNSName'] == s['alb_dns']
     assert a['Scheme'] == 'internet-facing' and a['Type'] == 'application'
     assert a['SecurityGroups'] == [s['alb_sg']] and {zone['SubnetId'] for zone in a['AvailabilityZones']} == set(subnets)
+    attrs = {item['Key']: item['Value'] for item in aws('elbv2', 'describe-load-balancer-attributes',
+             {'LoadBalancerArn': s['alb']})['Attributes']}
+    assert all(attrs.get(k) == v for k, v in ALB_ATTRIBUTES.items()), 'ALB header/connection attributes drifted'
     t, = aws('elbv2', 'describe-target-groups', {'TargetGroupArns': [s['targets']]})['TargetGroups']
     assert t['LoadBalancerArns'] == [s['alb']] and t['VpcId'] == s['vpc'] and t['HealthCheckPath'] == '/healthz'
     assert t['TargetType'] == 'ip' and t['Port'] == PORT and t['Protocol'] == 'HTTP'
@@ -94,7 +97,7 @@ def verify_owned_identity(value):
     assert value['IRON_IDENTITY_TRUST_ALB'] == '1'
 
 
-def read_config(d, path):
+def read_config(d, path, grant_path=None):
     value = json.loads(Path(path).read_text())
     assert isinstance(value, dict) and set(value) == IDENTITY_KEYS, 'Expected only exact named Identity environment fields'
     for v in value.values():
@@ -102,6 +105,13 @@ def read_config(d, path):
     a = value['IRON_IDENTITY_CLIENT_SECRET_ARN']
     assert a.startswith(f'arn:aws:secretsmanager:{REGION}:{d.state["account"]}:secret:{env("SECRET_PREFIX")}'), 'Unexpected application secret ARN'
     verify_owned_identity(value)
+    if grant_path:
+        grant = json.loads(Path(grant_path).read_text())
+        assert set(grant) == {'pool_id', 'owner_subject', 'verified_handoff'}
+        assert grant['pool_id'] == value['IRON_IDENTITY_POOL_ID'], 'Grant is not for the configured pool'
+        assert re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', grant['owner_subject']), 'Invalid Cognito subject'
+        assert re.fullmatch(r'[A-Za-z0-9_.:/-]{1,180}', grant['verified_handoff']), 'Expected a verified Identity handoff reference'
+        value['IRON_IDENTITY_ADMIN_SUB'] = grant['owner_subject']
     return value
 
 
@@ -111,13 +121,16 @@ def release_record(d, arn):
     return r
 
 
-def register(d, commit, image, mode, config_path):
+def register(d, commit, image, mode, config_path, grant_path):
     s = d.state
     assert re.fullmatch('[0-9a-f]{40}', commit), 'Use exact Git commit'
     assert re.fullmatch(re.escape(s['repository']) + r'@sha256:[0-9a-f]{64}', image), 'Use exact digest in recorded ECR repository'
     path = 'infra/smoke.mjs' if mode == 'smoke' else 'app.mjs'
     local_path = APP_ROOT.relative_to(subprocess.check_output(['git', '-C', str(APP_ROOT), 'rev-parse', '--show-toplevel'], text=True).strip()) / path
     subprocess.run(['git', '-C', str(APP_ROOT), 'cat-file', '-e', f'{commit}:{local_path}'], check=True)
+    if mode == 'production':
+        subprocess.run(['git', '-C', str(APP_ROOT), 'merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main'],
+                       check=True)
     ecr, = aws('ecr', 'describe-repositories', {'repositoryNames': [s['name']]})['repositories']
     assert ecr['repositoryUri'] == s['repository'] and ecr['imageTagMutability'] == 'IMMUTABLE'
     check_tags(aws('ecr', 'list-tags-for-resource', {'resourceArn': ecr['repositoryArn']})['tags'], 'registry')
@@ -125,12 +138,16 @@ def register(d, commit, image, mode, config_path):
     detail, = aws('ecr', 'describe-images', {'repositoryName': s['name'], 'imageIds': [{'imageTag': tag}]})['imageDetails']
     assert detail['imageDigest'] == image.split('@', 1)[1]
     assert config_path if mode == 'production' else not config_path, 'Production requires Identity config; smoke never attaches it'
-    identity = read_config(d, config_path) if config_path else {}
+    assert not grant_path or mode == 'production', 'Smoke never assigns founder access'
+    identity = read_config(d, config_path, grant_path) if config_path else {}
     execution = env('ECS_EXECUTION_ROLE_ARN')
     workload = env('ECS_TASK_ROLE_ARN') if identity else None
     for role in filter(None, [execution, workload]):
         assert role.startswith(f'arn:aws:iam::{s["account"]}:role/factory/{env("AWS_SCOPE")}/work/')
     variables = {'NODE_ENV': 'production', 'PORT': str(PORT), 'PUBLIC_ORIGIN': ORIGIN, 'RELEASE_SHA': commit, **identity}
+    if identity:
+        confirm_bindings(s)
+        variables['IRON_TRUST_ALB'] = '1'
     log_tags = aws('logs', 'list-tags-log-group', {'logGroupName': s['logs']})['tags']
     assert s['logs'] == '/ecs/' + s['name']
     check_tags([{'Key': k, 'Value': v} for k, v in log_tags.items()], 'logs')
@@ -148,7 +165,8 @@ def register(d, commit, image, mode, config_path):
     # The command and inventory only contain public runtime identifiers, never the secret value.
     arn = aws('ecs', 'register-task-definition', task, query='taskDefinition.taskDefinitionArn')
     records = s.get('releases', {}).copy()
-    records[arn] = {'commit': commit, 'image': image, 'mode': mode, 'registered_at': utc_now()}
+    records[arn] = {'commit': commit, 'image': image, 'mode': mode, 'registered_at': utc_now(),
+                    'admin_grant_configured': bool(grant_path)}
     d.save('releases', records)
     print(f'task_definition={arn}')
 
@@ -267,14 +285,7 @@ def switch(d, arn):
             previous = s.get('active')
             d.save('attempt', {'from': previous, 'to': arn, 'at': utc_now()})
             # Guarantee one authority: fully stop old tasks before starting any new task.
-            ids = task_ids(s)
-            if svc['desiredCount']:
-                update(s, desiredCount=0)
-            def drained():
-                state = service(s)
-                old_tasks = task_status(s, ids)
-                return state and state['desiredCount'] == state['runningCount'] == state['pendingCount'] == 0 and not task_ids(s) and all(t['status'] == 'STOPPED' for t in old_tasks) and not health(s)
-            polling(240, 'old tasks STOPPED and target group empty', drained)
+            drain(s, svc)
             update(s, desiredCount=1, taskDefinition=arn)
     task = wait_live(s, arn, r)
     print(f'one_healthy_task={task["arn"]} image={r["image"]}', flush=True)
@@ -285,6 +296,31 @@ def switch(d, arn):
     history = s.get('history', []).copy()
     history.append({'at': utc_now(), 'task_definition': arn, 'task': task['arn'], 'public_at_test': bool(rows)})
     d.save('history', history)
+
+
+def drain(s, svc):
+    ids = task_ids(s)
+    if svc['desiredCount']:
+        update(s, desiredCount=0)
+    def drained():
+        state = service(s)
+        return (state and state['desiredCount'] == state['runningCount'] == state['pendingCount'] == 0
+                and not task_ids(s) and all(t['status'] == 'STOPPED' for t in task_status(s, ids)) and not health(s))
+    polling(240, 'old tasks STOPPED and target group empty', drained)
+
+
+def quiesce(d):
+    s = d.state
+    confirm_bindings(s)
+    rows = dns_rows()
+    if rows:
+        verified_dns(d, rows)
+    assert s.get('service')
+    svc = service(s)
+    assert svc, 'Recorded service is missing'
+    release_record(d, svc['taskDefinition'])
+    drain(s, svc)
+    d.save('paused_at', utc_now())
 
 
 def dns_rows():
@@ -341,17 +377,22 @@ def main():
     reg.add_argument('image')
     reg.add_argument('--mode', choices=['smoke', 'production'], required=True)
     reg.add_argument('--config')
+    reg.add_argument('--verified-admin-grant', help='Optional private manifest after Identity verifies the founder account')
     for cmd in ['deploy', 'publish']:
         action = sub.add_parser(cmd)
         action.add_argument('task_definition')
+    sub.add_parser('quiesce', help='Stop service tasks, leave exact owned DNS intact')
     args = p.parse_args()
-    d = Deployment(args.inventory)
-    if args.command == 'register':
-        register(d, args.commit, args.image, args.mode, args.config)
-    elif args.command == 'deploy':
-        switch(d, args.task_definition)
-    elif args.command == 'publish':
-        publish(d, args.task_definition)
+    with operation_lock(args.inventory) as inventory:
+        d = Deployment(inventory)
+        if args.command == 'register':
+            register(d, args.commit, args.image, args.mode, args.config, args.verified_admin_grant)
+        elif args.command == 'deploy':
+            switch(d, args.task_definition)
+        elif args.command == 'publish':
+            publish(d, args.task_definition)
+        elif args.command == 'quiesce':
+            quiesce(d)
 
 
 if __name__ == '__main__':

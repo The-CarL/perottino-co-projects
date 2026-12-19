@@ -2,6 +2,7 @@
 """Guest-path TLS/WSS acceptance test, optionally with direct ALB resolution before DNS."""
 import argparse
 import base64
+from functools import cache
 import hashlib
 import http.client
 import json
@@ -10,24 +11,36 @@ import re
 import socket
 import ssl
 import struct
+import subprocess
 import time
 
 from provision import HOST, ORIGIN
 
-CONTEXT = ssl.create_default_context()
+@cache
+def trust_context():
+    context = ssl.create_default_context()
+    if not context.cert_store_stats()['x509_ca']:
+        # Some operator images ship Node's maintained public roots but no
+        # OpenSSL bundle. Import those roots, not the certificate served by
+        # the endpoint. Hostname, path and expiry verification remain on.
+        roots = subprocess.check_output(
+            ['node', '-e', 'process.stdout.write(require("node:tls").rootCertificates.join("\\n"))'],
+            text=True, timeout=8)
+        context.load_verify_locations(cadata=roots)
+    return context
 
 
 def tls(address):
     sock = socket.create_connection((address, 443), timeout=8)
     try:
-        return CONTEXT.wrap_socket(sock, server_hostname=HOST)
+        return trust_context().wrap_socket(sock, server_hostname=HOST)
     except BaseException:
         sock.close()
         raise
 
 
 def get(address, path):
-    conn = http.client.HTTPSConnection(HOST, timeout=8, context=CONTEXT)
+    conn = http.client.HTTPSConnection(HOST, timeout=8, context=trust_context())
     conn.sock = tls(address)
     try:
         conn.request('GET', path)
