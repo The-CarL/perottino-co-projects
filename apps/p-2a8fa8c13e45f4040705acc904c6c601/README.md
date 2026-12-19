@@ -4,6 +4,8 @@ A real-time 3D multiplayer tank arena. Share the battlefield URL, not a lobby co
 
 Production target: <https://game.apps.co.carloperottino.com>. The live revision is served by `GET /healthz` (no player data). See [protocol and component boundaries](CONTRACT.md), operating steps in `docs/ops.md`, independent evidence in `docs/qa.md`, and account provisioning in `identity/`.
 
+The browser's pinned Three.js WebGL modules are distributed under the MIT license; the complete notice is available at `/vendor/three-license.txt`.
+
 ## Run from this directory
 
 Install Node.js 22 or later. `npm ci` installs pinned modules and `npm test` runs the Node test suite. `npm audit --omit=dev` checks the production dependency tree. Run `npm start` with the identity settings supplied by the identity runbook. By default development binds `127.0.0.1` and the browser origin is `http://localhost:8080`; open precisely that URL, or explicitly set `PUBLIC_ORIGIN=http://127.0.0.1:8080` to use the numeric host. No third-party CDN is required for client code. Always use a separate browser context when verifying two identities.

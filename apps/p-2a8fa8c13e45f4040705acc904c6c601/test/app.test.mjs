@@ -20,6 +20,7 @@ async function fixture(t) {
   await writeFile(join(vendorDir, 'three.module.min.js'), 'export { VERSION } from "./three.core.min.js";');
   await writeFile(join(vendorDir, 'three.core.min.js'), 'export const VERSION = 1;');
   await writeFile(join(vendorDir, 'three.webgpu.js'), 'export const UNUSED = true;');
+  await writeFile(join(dir, 'LICENSE'), 'MIT license fixture');
   await writeFile(join(staticDir, '.private.json'), '{}');
   let calls = 0;
   let identityClosed = false, gameClosed = false;
@@ -81,6 +82,7 @@ test('serves compressed assets, safe module paths and validators; no unapproved 
   assert.match(module.headers.get('content-type'), /^text\/javascript/);
   assert.match(await module.text(), /from "\.\/three\.core\.min\.js"/);
   assert.equal((await get('/vendor/three.core.min.js')).status, 200);
+  assert.equal(await (await get('/vendor/three-license.txt')).text(), 'MIT license fixture');
   assert.equal((await get('/vendor/three.webgpu.js')).status, 404);
   assert.equal((await get('/.private.json')).status, 404);
   assert.equal((await get('/app.mjs')).status, 404);

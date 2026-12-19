@@ -54,6 +54,7 @@ async function staticAssets(root, vendorDir) {
   ]) {
     assets.set(url, asset(name, await readFile(join(vendorDir, name))));
   }
+  assets.set('/vendor/three-license.txt', asset('three-license.txt', await readFile(join(vendorDir, '..', 'LICENSE'))));
   if (!assets.has('/index.html')) throw new Error('Missing battlefield entry (web/index.html)');
   assets.set('/', assets.get('/index.html'));
   return assets;
