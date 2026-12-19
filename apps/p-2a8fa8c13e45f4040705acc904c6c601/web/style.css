@@ -116,3 +116,15 @@ kbd{display:inline-flex;align-items:center;justify-content:center;min-width:21px
 .field-controls-hint{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);text-align:center;padding:7px 12px;background:#101719e8;border:1px solid #f4d2a44d;color:#f4ead9;font:500 11px/1.3 var(--mono);white-space:nowrap}.field-controls-hint i{font-style:normal;color:var(--gold)}.hint-touch{display:none}
 @media(pointer:coarse),(any-pointer:coarse){.hint-touch{display:inline}.hint-desktop{display:none}.field-controls-hint{bottom:calc(var(--stick,105px) + 114px)}}
 @media(max-width:650px){.field-controls-hint{font-size:9px}}
+
+/* Keep all three labeled/preferences controls in the viewport during the
+   font swap as well as after it. Let the wordmark wrap before the nav grows. */
+@media(max-width:360px){
+  .topbar{grid-template-columns:minmax(0,1fr) auto;padding-inline:8px}
+  .wordmark{gap:5px;max-width:100%;min-width:0}
+  .wordmark img{width:25px;height:25px;flex:none}
+  .wordmark span{font-size:16px;letter-spacing:.035em;white-space:normal}
+  .wordmark small{display:none}
+  .icon-button,.account-button{min-width:44px;height:44px}
+  .icon-button{width:44px}
+}
