@@ -2,17 +2,17 @@ import * as THREE from '/vendor/three.module.js';
 
 // A standalone preview (never used to determine collision or client movement).
 export const PREVIEW = {width:110,height:82,seed:359,obstacles:[
-  {x:54,y:29,w:19,h:12,kind:'building'}, {x:63,y:44,w:7,h:12,kind:'building'},
-  {x:82,y:24,w:10,h:10,kind:'building'}, {x:37,y:20,w:5,h:14,kind:'wall'},
-  {x:77,y:38,w:12,h:3,kind:'barrier'}, {x:76,y:63,w:15,h:9,kind:'building'},
-  {x:53,y:54,w:5,h:8,kind:'crate'}, {x:67,y:17,w:8,h:5,kind:'crate'},
-  {x:90,y:49,w:8,h:6,kind:'rock'}, {x:99,y:34,w:6,h:8,kind:'rock'},
-  {x:32,y:48,w:15,h:4,kind:'wall'}, {x:25,y:32,w:12,h:8,kind:'building'},
-  {x:44,y:69,w:8,h:8,kind:'rock'}, {x:18,y:58,w:6,h:8,kind:'crate'},
-  {x:14,y:16,w:8,h:6,kind:'rock'}, {x:98,y:69,w:11,h:3,kind:'wall'},
+  {x:49,y:36,w:13,h:8,kind:'building'},{x:63,y:47,w:13,h:8,kind:'building'},
+  {x:27,y:40,w:7,h:14,kind:'building'},{x:83,y:42,w:7,h:14,kind:'building'},
+  {x:22,y:22,w:14,h:3,kind:'wall'},{x:88,y:60,w:14,h:3,kind:'wall'},
+  {x:52,y:16,w:11,h:3,kind:'barrier'},{x:58,y:66,w:11,h:3,kind:'barrier'},
+  {x:83,y:22,w:5,h:7,kind:'rock'},{x:27,y:60,w:5,h:7,kind:'rock'},
+  {x:8,y:51,w:4,h:6,kind:'rock'},{x:102,y:31,w:4,h:6,kind:'rock'},
+  {x:37,y:52,w:4,h:4,kind:'crate'},{x:73,y:30,w:4,h:4,kind:'crate'},
+  {x:68,y:12,w:4,h:5,kind:'crate'},{x:42,y:70,w:4,h:5,kind:'crate'},
 ]};
 const MATS = {sand:0x9f805b, berm:0x7a6248, earth:0x58483d, shell:0x676e61, edge:0x393e3a, roof:0x879080, tile:0x505a55, dusk:0x412f25, rust:0xa75c32, gold:0xd7aa57, cream:0xc4b791, concrete:0x938d74, black:0x242927, teal:0x79c3ad, amber:0xe6a961, railing:0xaf844f};
-const SHAPE = {box:new THREE.BoxGeometry(1,1,1),cyl:new THREE.CylinderGeometry(.5,.5,1,12),rock:new THREE.DodecahedronGeometry(.55,0),top:new THREE.CylinderGeometry(.47,.57,1,4,1)};
+const SHAPE = {box:new THREE.BoxGeometry(1,1,1),cyl:new THREE.CylinderGeometry(.5,.5,1,12),rock:new THREE.DodecahedronGeometry(.55,0)};
 const dummy = new THREE.Object3D();
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 function randomizer(seed) {
@@ -58,6 +58,15 @@ function paintTerrain(map, rand) {
       ctx.fillStyle='#d6b978aa';ctx.font='700 2.0px monospace';ctx.fillText(`S${(i+1).toString().padStart(2,'0')}`,o.x-o.w*.46,o.y+o.h*.5+1.12);
     }
   });
+  // Bake stable directional and contact shadows into the terrain atlas. This
+  // avoids a second GPU pass and shadow-map shader for every live frame.
+  for (const o of map.obstacles) {
+    const rise=o.kind==='building'?clamp(Math.min(o.w,o.h)*.43,2.4,5.5):o.kind==='crate'?2.35:1.25;
+    const dx=rise*.59,dz=rise*.72,l=o.x-o.w*.50,r=o.x+o.w*.50,t=o.y-o.h*.50,b=o.y+o.h*.50;
+    ctx.beginPath();ctx.moveTo(r,t);ctx.lineTo(r+dx,t+dz);ctx.lineTo(r+dx,b+dz);ctx.lineTo(l+dx,b+dz);ctx.lineTo(l,b);ctx.lineTo(l,t);ctx.closePath();
+    ctx.fillStyle='#3c3f3b70';ctx.fill();
+    ctx.fillStyle='#43392f63';ctx.fillRect(l-.23,t-.19,o.w+.46,o.h+.38);
+  }
   // Paint yard boundary and high-contrast corner hatch areas, no fake cover.
   ctx.lineWidth=.24;ctx.strokeStyle='#453e2fb3';ctx.strokeRect(.8,.8,W-1.6,H-1.6);
   ctx.lineWidth=.14;ctx.strokeStyle='#ebc779df';ctx.strokeRect(1.13,1.13,W-2.26,H-2.26);
@@ -74,13 +83,13 @@ function createMap(scene, map) {
   const rand=randomizer(Number(map.seed)||359), W=map.width,H=map.height;
   const {width,height,obstacles}=map;
   const tex=paintTerrain(map,rand);
-  const ground=new THREE.Mesh(new THREE.PlaneGeometry(width,height), new THREE.MeshStandardMaterial({map:tex,roughness:.98}));
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(width,height), new THREE.MeshLambertMaterial({map:tex}));
   ground.rotation.x=-Math.PI/2;ground.position.set(width*.5,-.04,height*.5);ground.receiveShadow=true;group.add(ground);
-  const soil=new THREE.Mesh(new THREE.PlaneGeometry(W+270,H+270),new THREE.MeshStandardMaterial({color:0x8a6d52,roughness:1}));
+  const soil=new THREE.Mesh(new THREE.PlaneGeometry(W+270,H+270),new THREE.MeshLambertMaterial({color:0x8a6d52}));
   soil.rotation.x=-Math.PI/2;soil.position.set(W*.5,-.14,H*.5);soil.receiveShadow=true;group.add(soil);
   function add(key,x,y,z,w,h,d,yaw=0,shape='box',cast=true,tilt=0) {
-    const batch=`${key}/${shape}/${cast}`;
-    if (!pool.has(batch)) pool.set(batch,{key,shape,cast,list:[]});
+    const batch=`${key}/${shape}`;
+    if (!pool.has(batch)) pool.set(batch,{key,shape,list:[]});
     dummy.position.set(x,y,z);dummy.scale.set(w,h,d);dummy.rotation.set(tilt,yaw,0);dummy.updateMatrix();pool.get(batch).list.push(dummy.matrix.clone());
   }
   function capsule(x,y,z,w,h,d,key='rust',turn=0){add(key,x,y,z,w,h,d,turn,'cyl');}
@@ -177,13 +186,13 @@ function createMap(scene, map) {
     const x=rand()*W,z=rand()*H,s=.06+rand()*.25;
     add(i%3?'berm':'sand',x,.02,z,s*1.9,s*.12,s*1.0,rand()*6,'rock',false);
   }
-  for(const {key,shape,cast,list} of pool.values()){
+  for(const {key,shape,list} of pool.values()){
     if(!materials.has(key)) {
-      materials.set(key,new THREE.MeshStandardMaterial({color:MATS[key],roughness:.86,metalness:key==='tile'?.24:.06,emissive:key==='teal'?0x336e52:key==='amber'?0xbc581c:0,emissiveIntensity:.35}));
+      materials.set(key,new THREE.MeshLambertMaterial({color:MATS[key],emissive:key==='teal'?0x336e52:key==='amber'?0xbc581c:0,emissiveIntensity:.35}));
     }
     const mesh=new THREE.InstancedMesh(SHAPE[shape],materials.get(key),list.length);
     list.forEach((m,i)=>mesh.setMatrixAt(i,m));mesh.instanceMatrix.needsUpdate=true;
-    mesh.castShadow=cast;mesh.receiveShadow=true;group.add(mesh);
+    group.add(mesh);
   }
   const dispose=()=>{scene.remove(group);ground.geometry.dispose();ground.material.dispose();soil.geometry.dispose();soil.material.dispose();tex.dispose();materials.forEach(m=>m.dispose());group.traverse(x=>{if(x.isInstancedMesh) x.dispose();});};
   return {dispose};
@@ -192,31 +201,36 @@ function createMap(scene, map) {
 export function createStage(container) {
   const coarse=matchMedia('(pointer:coarse)').matches;
   let reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const renderer=new THREE.WebGLRenderer({antialias:!coarse,alpha:false,powerPreference:'high-performance'});
-  renderer.setPixelRatio(Math.min(devicePixelRatio||1,coarse?1.25:1.65));
-  renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFShadowMap;
-  renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.32;
+  const canvas=document.createElement('canvas');
+  const context=canvas.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'});
+  if(!context)throw new Error('WebGL 2 not available');
+  const debug=context.getExtension('WEBGL_debug_renderer_info');
+  const driver=debug?context.getParameter(debug.UNMASKED_RENDERER_WEBGL):'';
+  const software=/swiftshader|llvmpipe|software rasterizer/i.test(driver);
+  const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false});
+  const maxRatio=Math.min(devicePixelRatio||1,software?.70:coarse?1.35:1.65);
+  let ratio=maxRatio, slowFrames=0, fastFrames=0, sinceDraw=0;
+  renderer.setPixelRatio(ratio);
+  renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.16;
   renderer.outputColorSpace=THREE.SRGBColorSpace;container.replaceChildren(renderer.domElement);
   const scene=new THREE.Scene();scene.background=new THREE.Color(0x9d8060);scene.fog=new THREE.Fog(0xaf8c67,79,166);
   scene.add(new THREE.HemisphereLight(0xfff2d4,0x585f64,2.0));
-  const sun=new THREE.DirectionalLight(0xffd0a0,2.65);sun.position.set(27,52,12);sun.castShadow=true;
-  sun.shadow.mapSize.set(coarse?768:1536,coarse?768:1536);
-  sun.shadow.bias=-.0007;sun.shadow.normalBias=.04;
-  sun.shadow.camera.left=-62;sun.shadow.camera.right=62;sun.shadow.camera.top=58;sun.shadow.camera.bottom=-59;sun.shadow.camera.near=7;sun.shadow.camera.far=170;
+  const sun=new THREE.DirectionalLight(0xffd0a0,2.65);sun.position.set(27,52,12);
   scene.add(sun,sun.target);
   const fill=new THREE.DirectionalLight(0xa1e5ea,.32);fill.position.set(40,20,65);scene.add(fill);
-  let map=PREVIEW, land=createMap(scene,map), mapKey=JSON.stringify(map);
+  let map=PREVIEW, land=null, mapKey=keyFor(map);
   const camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,220);
   const focus=new THREE.Vector3(53,0,41);
+  function keyFor(m){return `${m.width}/${m.height}/${m.seed}/`+m.obstacles.map(o=>[o.x,o.y,o.w,o.h,o.kind].join(':')).join('|');}
   const ray=new THREE.Raycaster(), pointer=new THREE.Vector2(), point=new THREE.Vector3(), groundPlane=new THREE.Plane(new THREE.Vector3(0,1,0),0);
   let width=1,height=1,elapsed=0,hasInvalidated=true,wasLobby=true,deviceAspect=1;
   const resize=()=>{width=container.clientWidth||1;height=container.clientHeight||1;deviceAspect=width/height;renderer.setSize(width,height,false);hasInvalidated=true;};
   const observer=new ResizeObserver(resize);observer.observe(container);resize();
   function setMap(next) {
     if (!next || !(next.width>0 && next.height>0) || !Array.isArray(next.obstacles)) return;
-    const key=JSON.stringify(next);
+    const key=keyFor(next);
     if(mapKey===key)return;
-    land.dispose();map=next;mapKey=key;land=createMap(scene,map);hasInvalidated=true;
+    land?.dispose();land=null;map=next;mapKey=key;hasInvalidated=true;
   }
   function aimFromScreen(clientX, clientY, tank) {
     const rect=renderer.domElement.getBoundingClientRect();
@@ -228,8 +242,15 @@ export function createStage(container) {
   }
   let view=46;
   function draw(dt, tank, lobby, shake=0) {
-    elapsed+=dt;
+    elapsed+=dt;sinceDraw+=dt;
     if(lobby&&reduced&&!hasInvalidated&&wasLobby)return;
+    if(!hasInvalidated&&wasLobby===lobby&&sinceDraw<(software?.083:lobby?.032:0))return;
+    sinceDraw=0;
+    if(!software&&!lobby&&!hasInvalidated){
+      if(dt>.026){slowFrames++;fastFrames=0;}else if(dt<.019){fastFrames++;slowFrames=Math.max(0,slowFrames-2);}else{fastFrames=0;slowFrames=Math.max(0,slowFrames-1);}
+      if(slowFrames>=45&&ratio>.72){ratio=Math.max(.70,ratio*.84);renderer.setPixelRatio(ratio);slowFrames=0;}
+      if(fastFrames>=420&&ratio<maxRatio){ratio=Math.min(maxRatio,ratio+.12);renderer.setPixelRatio(ratio);fastFrames=0;}
+    }
     let cx,cy,spread;
     if(lobby){
       cx=map.width*(deviceAspect>1.1?.47:.61)+(reduced?0:Math.sin(elapsed*.19)*1.1);
@@ -238,13 +259,14 @@ export function createStage(container) {
     }else if(tank){
       cx=clamp(tank.x,-1,map.width+1);cy=clamp(tank.y,-1,map.height+1);spread=deviceAspect<.95?45:36;
     }else{cx=map.width*.53;cy=map.height*.52;spread=46;}
-    const lerp=reduced||hasInvalidated?1:1-Math.exp(-dt*(lobby?3:7));
+    const lerp=reduced||hasInvalidated||wasLobby!==lobby?1:1-Math.exp(-dt*(lobby?3:7));
     focus.x+=(cx-focus.x)*lerp;focus.z+=(cy-focus.z)*lerp;view+=(spread-view)*lerp;
     const jitter=reduced?0:shake;const x=focus.x+Math.sin(elapsed*122)*jitter,z=focus.z+Math.cos(elapsed*96)*jitter;
     camera.position.set(x,48,z+32);camera.lookAt(x,0,z);camera.updateMatrixWorld();
     camera.left=-view*deviceAspect*.5;camera.right=-camera.left;camera.top=view*.5;camera.bottom=-camera.top;camera.updateProjectionMatrix();
     sun.position.set(focus.x-26,46,focus.z-33);sun.target.position.copy(focus);
+    if(!land)land=createMap(scene,map);
     renderer.render(scene,camera);hasInvalidated=false;wasLobby=lobby;
   }
-  return {scene,camera,canvas:renderer.domElement,setMap,draw,aimFromScreen,invalidate(){hasInvalidated=true;},setReduced(value){reduced=!!value;hasInvalidated=true;},getMap:()=>map,dispose(){observer.disconnect();land.dispose();renderer.dispose();}};
+  return {scene,camera,canvas:renderer.domElement,setMap,draw,aimFromScreen,invalidate(){hasInvalidated=true;},setReduced(value){reduced=!!value;hasInvalidated=true;},getMap:()=>map,dispose(){observer.disconnect();land?.dispose();renderer.dispose();}};
 }
