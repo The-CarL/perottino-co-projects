@@ -155,7 +155,7 @@ function providerError(err, action) {
 const recoveryRejections = new Set([
   'CodeMismatchException', 'ExpiredCodeException', 'InvalidPasswordException',
   'PasswordHistoryPolicyViolationException', 'UserNotFoundException', 'InvalidParameterException',
-  'NotAuthorizedException', 'TooManyRequestsException', 'TooManyFailedAttemptsException', 'LimitExceededException',
+  'NotAuthorizedException', 'UserNotConfirmedException', 'TooManyRequestsException', 'TooManyFailedAttemptsException', 'LimitExceededException',
 ]);
 function safeStatus(callback) {
   const aggregate = {};

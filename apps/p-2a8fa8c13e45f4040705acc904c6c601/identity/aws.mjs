@@ -10,6 +10,7 @@ const conditional = (err) => err.name === 'ConditionalCheckFailedException';
 /** Owned table, one partition key and no customer-query/filter endpoints. */
 export function createDynamoStore(table, options = {}) {
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({ maxAttempts: 3, requestHandler: { requestTimeout: 3500 }, ...options }));
+  const additiveWrites = DynamoDBDocumentClient.from(new DynamoDBClient({ requestHandler: { requestTimeout: 3500 }, ...options, maxAttempts: 1 }));
   const query = (Command, params) => client.send(new Command({ TableName: table, ...params }));
   async function get(pk) { return (await query(GetCommand, { Key: { pk }, ConsistentRead: true })).Item; }
   async function insert(pk, row) {
@@ -73,8 +74,9 @@ export function createDynamoStore(table, options = {}) {
         values[`:${key}`] = delta;
         adds.push(`#${key} :${key}`);
       }
-      await query(UpdateCommand, { Key: { pk }, UpdateExpression: `ADD ${adds.join(', ')}`, ConditionExpression: 'attribute_exists(pk)',
-        ExpressionAttributeNames: names, ExpressionAttributeValues: values });
+      // Never blindly replay an additive write whose result was lost after DynamoDB committed it.
+      await additiveWrites.send(new UpdateCommand({ TableName: table, Key: { pk }, UpdateExpression: `ADD ${adds.join(', ')}`, ConditionExpression: 'attribute_exists(pk)',
+        ExpressionAttributeNames: names, ExpressionAttributeValues: values }));
     },
     async writeConfig(pk, revision, config) {
       const now = new Date().toISOString();

@@ -13,6 +13,8 @@ const MAX_AUTH_IN_FLIGHT = 48;
 const MAX_STATS_WRITES = 48;
 const VERIFY_DEADLINE_MS = 1800;
 const VERIFY_EVERY_MS = 12000;
+const LOGOUT_FENCE_MS = 8000;
+const MAX_LOGOUT_FENCES = 128;
 const HEARTBEAT_MS = 15000;
 const MAX_BACKLOG = 128 * 1024;
 const MAX_PAYLOAD = 768;
@@ -80,6 +82,7 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
   const accounts = new Map();
   const upgrades = new Set();
   const finishing = new Set();
+  const logoutFences = new Map();
   const sourceCounts = new Map();
   const tickSamples = new Float64Array(256);
   let nextGuest = 0;
@@ -111,7 +114,8 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     authInFlight++;
     const lookup = Promise.resolve().then(() => sessionFor(req)).then((account) => {
       if (!account || typeof account.id !== 'string' || !account.id || account.id.length > 200) return null;
-      return { id: account.id, name: account.name, skin: account.skin };
+      const sessionKey = typeof account.sessionKey === 'string' && account.sessionKey.length <= 200 ? account.sessionKey : null;
+      return { id: account.id, name: account.name, skin: account.skin, sessionKey };
     }).catch(() => null).finally(() => { authInFlight--; });
     return withDeadline(lookup, VERIFY_DEADLINE_MS);
   }
@@ -140,7 +144,8 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     if (peer.checking) return peer.checking;
     peer.authDue = performance.now() + VERIFY_EVERY_MS;
     peer.checking = verify(peer.req).then((account) => {
-      if (account?.id !== peer.accountId) {
+      if (peer.logoutAuthorized) return; // The identity logout already verified this exact session.
+      if (account?.id !== peer.accountId || account.sessionKey !== peer.sessionKey) {
         peer.revoked = true;
         peer.delta = {};
         kick(peer, 1008, 'Session ended');
@@ -154,29 +159,58 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
   }
 
   function finish(peer) {
-    if (peer.ended) return;
+    if (peer.ended) return peer.finalizing;
     peer.ended = true;
     peers.delete(peer.player.id);
     if (accounts.get(peer.accountId) === peer) accounts.delete(peer.accountId);
     world.remove(peer.player.id);
     if (peer.accountId && !peer.revoked && (peer.checking || peer.writing || Object.keys(peer.delta).length)) {
       const task = (async () => {
-        await peer.checking;
-        if (peer.writing) await withDeadline(peer.writing, 2400);
+        // Logout was just authorized by the HTTP handler for this exact
+        // session, so an unrelated periodic read cannot delay its drain.
+        const writeWait = peer.logoutAuthorized ? 1000 : 2400;
+        if (!peer.logoutAuthorized) await peer.checking;
+        if (peer.writing) await withDeadline(peer.writing, writeWait);
         if (Object.keys(peer.delta).length && !peer.writing) {
-          await checkAccount(peer);
-          if (peer.writing) await withDeadline(peer.writing, 2400);
+          if (peer.logoutAuthorized) void flush(peer);
+          else await checkAccount(peer);
+          if (peer.writing) await withDeadline(peer.writing, writeWait);
         } else if (Object.keys(peer.delta).length) {
           statsErrors++;
         }
       })().finally(() => finishing.delete(task));
       finishing.add(task);
+      peer.finalizing = task;
     }
+    return peer.finalizing;
   }
 
   function kick(peer, code, reason) {
-    finish(peer);
+    const finalizing = finish(peer);
     if (peer.ws.readyState === WebSocket.OPEN) peer.ws.close(code, reason);
+    return finalizing;
+  }
+
+  function pruneFences(now) {
+    for (const [key, fence] of logoutFences) if (fence.until <= now) logoutFences.delete(key);
+  }
+
+  // Called internally only by the HTTP identity handler, after it verifies the
+  // current session and before it revokes that session. Stop accepting input
+  // and save already-earned progress; another login for this ID is independent.
+  function drainSession({ id, sessionKey } = {}) {
+    if (!id || !sessionKey) return Promise.resolve();
+    const now = performance.now();
+    pruneFences(now);
+    const existing = logoutFences.get(sessionKey);
+    if (existing?.id === id) return existing.task;
+    const peer = accounts.get(id);
+    if (!peer || peer.sessionKey !== sessionKey || peer.revoked) return Promise.resolve();
+    const fence = { id, until: now + LOGOUT_FENCE_MS, task: null };
+    if (logoutFences.size < MAX_LOGOUT_FENCES) logoutFences.set(sessionKey, fence);
+    peer.logoutAuthorized = true;
+    fence.task = withDeadline(Promise.resolve(kick(peer, 1000, 'Signed out')), 2200).then(() => undefined);
+    return fence.task;
   }
 
   function send(ws, text) {
@@ -190,7 +224,7 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     const player = world.add(id, { name: account?.name || `Guest ${++nextGuest}`, skin: account?.skin });
     const now = performance.now();
     const peer = {
-      ws, req: account ? req : null, player, accountId: account?.id, ended: false,
+      ws, req: account ? req : null, player, accountId: account?.id, sessionKey: account?.sessionKey ?? null, ended: false,
       inputBudget: bucket(now, INPUT_RATE, INPUT_BURST), controlBudget: bucket(now, 2, 6),
       bad: 0, over: 0, checking: null, writing: null, revoked: false, delta: {},
       authDue: now + VERIFY_EVERY_MS, pingToken: null, slowSince: 0,
@@ -255,7 +289,10 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     verify(req).then((account) => {
       const pending = upgrades.delete(socket);
       if (!pending || closed || socket.destroyed || !socket.readable || !socket.writable) { socket.destroy(); return; }
-      if (account && accounts.has(account.id)) { reject(socket, 409); return; }
+      const fence = account?.sessionKey && logoutFences.get(account.sessionKey);
+      if (account && (accounts.has(account.id) || (fence?.id === account.id && fence.until > performance.now()))) {
+        reject(socket, 409); return;
+      }
       try {
         wss.handleUpgrade(req, socket, head, (ws) => {
           attach(ws, req, account);
@@ -320,6 +357,7 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
 
   const authSweep = setInterval(() => {
     const now = performance.now();
+    pruneFences(now);
     for (const peer of peers.values()) if (peer.accountId && now >= peer.authDue) void checkAccount(peer);
   }, 500);
   authSweep.unref();
@@ -342,6 +380,7 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     clearTimeout(timer);
     clearInterval(heartbeat);
     clearInterval(authSweep);
+    logoutFences.clear();
     for (const socket of upgrades) socket.destroy();
     upgrades.clear();
     for (const peer of peers.values()) kick(peer, 1001, 'Server restarting');
@@ -351,5 +390,5 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     return shutdown;
   }
 
-  return { status, close };
+  return { status, close, drainSession };
 }
