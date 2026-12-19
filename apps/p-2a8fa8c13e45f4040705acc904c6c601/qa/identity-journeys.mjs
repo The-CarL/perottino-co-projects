@@ -42,8 +42,8 @@ async function enroll(user, name) {
   expect(await post('confirm', { email: user.email, code: provider.fixtureCode(user.email) }), 200, 'Fixture confirmation code works');
   return login(user);
 }
-async function login(user) {
-  const response = await post('login', user);
+async function login(user, replacedCookie) {
+  const response = await post('login', user, replacedCookie);
   const { account } = expect(response, 200, 'Verified synthetic sign-in');
   const flags = (response.cookie ?? '').split(';').slice(1).map((attribute) => attribute.trim().toLowerCase());
   requireCheck(['httponly', 'secure', 'samesite=strict', 'path=/'].every((flag) => flags.includes(flag)), 'Session cookie missing host, transport, HTTP-only or SameSite protection');
@@ -98,6 +98,32 @@ try {
       }, 4_000);
       progressVerified = true;
       return { savedNameSkinAndPreferences: true, signedOutCookieRejected: true, signedOutSocketClosedByServer: true, shotWasAlreadyFlushedBeforeLogout: before > 0, serverEarnedProgressRetained: true };
+    });
+    await check('same-device sign-in replacement returns just-earned progress immediately (fixture)', async () => {
+      peer?.close();
+      const { cookie } = loginPilot;
+      const independent = await login(ordinary);
+      peer = connect(target.origin, { cookie });
+      await until('authenticated device ready for replacement sign-in', () => peer.self?.name === 'QA Mechanic' && peer.self.alive, 5_000);
+      expect(await post('login', { email: ordinary.email, password: generated() }, cookie), 401, 'Failed replacement leaves old session intact');
+      requireCheck(!peer.trace.closed, 'Rejected login disconnected the playing device');
+      const stored = (await getAccount(cookie)).value.account?.progress.shots;
+      requireCheck(Number.isInteger(stored), 'Rejected login revoked the previous session');
+      requireCheck(peer.send({ fire: true }), 'Could not send a normal shot before replacement');
+      await until('world accepts the shot before replacement', () => peer.trace.states.some(({ frame }) =>
+        frame.shots.some(({ owner }) => owner === peer.id)
+        || frame.events?.some((event) => event.kind === 'fire' && event.actor === peer.id)), 4_000);
+      requireCheck((await getAccount(cookie)).value.account?.progress.shots === stored,
+        'Shot already flushed before re-login; this fixture run cannot exercise the drain');
+      loginPilot = await login(ordinary, cookie);
+      await until('server closes the replaced device connection', () => peer.trace.closed, 5_000);
+      requireCheck(loginPilot.cookie !== cookie && (await getAccount(cookie)).value.account === null, 'Old session remains valid after replacement');
+      requireCheck(loginPilot.account.progress.shots === stored + 1, 'Sign-in response omitted the newly drained shot');
+      for (const active of [loginPilot, independent]) {
+        requireCheck((await getAccount(active.cookie)).value.account?.progress.shots === stored + 1,
+          'The new and separately signed-in device did not both read the saved progress');
+      }
+      return { unflushedShotReturnedInLogin: true, oldCookieAndSocketRevoked: true, independentlySignedInDeviceRetained: true };
     });
     await check('sign-out on an idle device preserves the same account playing on another device (fixture)', async () => {
       peer?.close();
