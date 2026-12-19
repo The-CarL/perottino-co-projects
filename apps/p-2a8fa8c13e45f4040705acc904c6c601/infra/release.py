@@ -147,6 +147,8 @@ def release_record(d, arn):
 
 def register(d, commit, image, mode, config_path, grant_path, use_owned_role=False):
     s = d.state
+    assert mode != 'production' or use_owned_role or 'identity_workload_role' not in s, \
+        'An owned Identity workload role is recorded; use --use-owned-identity-role rather than silently reverting'
     assert re.fullmatch('[0-9a-f]{40}', commit), 'Use exact Git commit'
     assert re.fullmatch(re.escape(s['repository']) + r'@sha256:[0-9a-f]{64}', image), 'Use exact digest in recorded ECR repository'
     path = 'infra/smoke.mjs' if mode == 'smoke' else 'app.mjs'
