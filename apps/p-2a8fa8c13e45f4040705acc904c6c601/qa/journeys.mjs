@@ -10,6 +10,7 @@ const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
   'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
+  'staged-alb': { type: 'string' },
 } });
 const require = createRequire(import.meta.url);
 
@@ -245,7 +246,7 @@ async function run() {
   let browser;
   try {
     report.evidence.release = await report.check('target revision', () => verifyRevision(target));
-    browser = await launch();
+    browser = await launch(target);
     report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
     const profiles = [['desktop', { viewport: { width: 1366, height: 768 } }],
