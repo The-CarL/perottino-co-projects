@@ -68,6 +68,16 @@ population change; validate against AWS usage when billing reporting is
 available, before a broad promotion. Do not extrapolate a free tier into
 a cost guarantee.
 
+The initial shard admits up to 24 simultaneous human game connections
+(no more than four from a single source IP), plus the configured bots.
+An exact `9c67b37` loopback benchmark with eight bots saw all guests in one
+world at 8, 16 and 24 connections. At 24, the 10-second sample measured
+96 ms p95 input-to-authoritative-ack and about 121 kB/s of decoded game data
+per player, or about 0.44 GB per occupied player-hour at that snapshot rate
+(`iron-meridian/qa/9c67b37-local-capacity.json` v1). This was not a deployed
+Fargate load test or a production capacity guarantee; measure deployed tick
+timing and AWS usage before increasing the cap or promoting broadly.
+
 One Eastern US authoritative server favors everyone playing together over
 local latency everywhere or seamless region failover. Replacement drops
 the current session and resets the match; it does not intentionally erase
