@@ -30,6 +30,8 @@ If both rendering contexts contend for a software renderer, repeat with `--spawn
 
 For pre-DNS staging, append `--staged-alb "$OWNERSHIP_VERIFIED_ALB_HOSTNAME"` to the HTTP and browser runs, retaining the exact `https://game.apps.co.carloperottino.com` origin and full staged revision. The override is restricted to that hostname, certificate/SNI verification remains on, and no DNS or infrastructure changes are made. A staging pass is not a public DNS pass.
 
+For the hardware-feedback build, add `--playable-preview` to `npm run boundary -- ...` to verify its specific title, on-page preview label and `noindex` request. `noindex` does not restrict access; this check does not verify browser play or that a crawler honored the request.
+
 Only store sanitized pass/fail and numeric media/transport evidence under the ignored `qa/test-results/` tree. Do not collect public screenshots/traces, cookies, user callsigns or IDs, raw frames, passwords, codes, cloud environment or mail. Do not register with the founder address or use a real mailbox without authorization; missing controlled mail remains a gap. Production admin updates and task replacements belong to their assigned owners, not the QA runner.
 
 ## Physical-site acceptance (must not be inferred from fixture tests)

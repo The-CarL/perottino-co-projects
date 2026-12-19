@@ -3,7 +3,8 @@ import WebSocket from 'ws';
 import { humanSafeError, parseTarget, reportFor, requestTarget, requireCheck, verifyRevision } from './support.mjs';
 
 const { values } = parseArgs({ options: { origin: { type: 'string' }, revision: { type: 'string' },
-  local: { type: 'boolean' }, evidence: { type: 'boolean' }, 'identity-fixture': { type: 'boolean' }, 'staged-alb': { type: 'string' } } });
+  local: { type: 'boolean' }, evidence: { type: 'boolean' }, 'identity-fixture': { type: 'boolean' },
+  'playable-preview': { type: 'boolean' }, 'staged-alb': { type: 'string' } } });
 const target = parseTarget(values);
 requireCheck(!values['identity-fixture'] || values.local, 'Fixture identity marker only applies to loopback');
 const report = await reportFor(target, 'boundary', values.evidence);
@@ -38,6 +39,16 @@ try {
     if (!values.local) requireCheck(Number(/max-age=(\d+)/i.exec(home.headers.get('strict-transport-security') ?? '')?.[1]) >= 31_536_000, 'Public HTTPS is missing year-long HSTS');
     await home.body?.cancel();
     return { sameOriginPolicy: true, frameProtection: true, hstsRequired: !values.local };
+  });
+  if (values['playable-preview']) await check('landing document identifies the playable preview and requests no indexing', async () => {
+    const home = await get('/');
+    requireCheck(home.status === 200 && home.headers.get('content-type')?.includes('text/html'), 'Expected the preview HTML document');
+    const html = await home.text();
+    const previewTitle = /<title>Iron Meridian [^<]*Playable Preview<\/title>/i.test(html);
+    const visiblePreviewLabel = /<small>\s*Playable Preview\s*<\/small>/i.test(html);
+    const requestsNoIndex = /<meta\s+name=["']robots["']\s+content=["']noindex["']\s*\/?>/i.test(html);
+    requireCheck(previewTitle && visiblePreviewLabel && requestsNoIndex, 'Preview label or noindex marker is missing from the landing document');
+    return { previewTitle, visiblePreviewLabel, requestsNoIndex };
   });
   await check('known non-public repository files are not web routes', async () => {
     // Exact application layout only; no generic scanning or sensitive response logging.
