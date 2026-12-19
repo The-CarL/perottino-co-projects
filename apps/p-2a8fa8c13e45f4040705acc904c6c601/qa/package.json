@@ -8,6 +8,7 @@
   "scripts": {
     "check": "node --test *.test.mjs",
     "journeys": "node journeys.mjs",
+    "quiet-pair": "node quiet-pair.mjs",
     "arena": "node isolated-arena.mjs",
     "boundary": "node boundary.mjs",
     "local": "node local-runtime.mjs",
