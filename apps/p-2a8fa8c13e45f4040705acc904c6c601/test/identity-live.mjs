@@ -158,6 +158,7 @@ try {
   assert.match(signed.setCookie, /^__Host-iron-session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=28800; HttpOnly; Secure; SameSite=Strict$/);
   assert.equal(signed.data.account.id, ua.id);
   assert.equal(signed.data.account.admin, false);
+  assert.deepEqual(signed.data.account.career, { rank: 'Cadet', points: 0, next: { rank: 'Field Pilot', points: 30 } });
   assert.ok(!Object.hasOwn(signed.data.account, 'sessionKey') && !Object.hasOwn(signed.data.account, 'email'));
   const other = requireStatus(await act(b, 'login', credentials(ub)), 200).data.account;
   requireStatus(await a.request('/api/admin'), 403);
@@ -210,6 +211,7 @@ try {
   assert.deepEqual(relogged.preferences, change.preferences);
   assert.equal(relogged.skin, change.skin);
   assert.ok(relogged.progress.seconds >= (local ? 1 : 2), 'Persisted play progress missing');
+  assert.equal(relogged.career.points, relogged.progress.kills * 5 + Math.floor(relogged.progress.seconds / 60));
   if (local) assert.ok(relogged.achievements.find(({ id }) => id === 'on-target').earned);
   await act(a, 'logout');
   await act(b, 'logout');

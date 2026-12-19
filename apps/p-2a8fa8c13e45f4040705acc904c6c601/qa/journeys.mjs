@@ -10,6 +10,7 @@ const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
   'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
+  'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' },
 } });
 const require = createRequire(import.meta.url);
 
@@ -20,10 +21,11 @@ const ownShot = (state, id) => state.shots.some((shot) => shot.owner === id)
   || state.events?.some((event) => event.kind === 'fire' && event.actor === id);
 
 async function join(client) {
-  const { page, observer, origin } = client;
+  const { page, observer, origin, milestones } = client;
   const start = performance.now();
   const response = await page.goto(origin, { waitUntil: 'commit', timeout: 25_000 });
   requireCheck(response?.ok() && new URL(page.url()).origin === origin, 'Guest navigation must succeed without leaving the game origin');
+  milestones.documentCommitMs = elapsed(start);
   const connection = page.locator('#connection');
   const deploy = page.locator('#deploy-button');
   let domReady = false;
@@ -36,6 +38,8 @@ async function join(client) {
       if (!state || state === 'standby') return 'deploy';
     }
   }, 100_000);
+  milestones.joinActions = initial === 'automatic' ? 0 : 1;
+  if (initial === 'automatic') milestones.sawWelcomeMs = elapsed(start);
   let actionAt;
   if (initial === 'deploy') {
     actionAt = performance.now();
@@ -45,9 +49,14 @@ async function join(client) {
     const current = observer.current;
     return current?.welcome && current.self() && current;
   }, 25_000);
-  const wireReadyMs = elapsed(start);
-  await until('connection UI ready after welcome and state', async () => await connection.getAttribute('data-state', { timeout: 1_000 }).catch(() => null) === 'ready', 15_000);
-  const readyMs = elapsed(start);
+  const wireReadyMs = milestones.wireReadyMs = elapsed(start);
+  await until('connection UI ready after welcome and state', async () => {
+    const status = await connection.getAttribute('data-state', { timeout: 2_000 }).catch(() => null);
+    // Bound evidence to the app's fixed status tokens, not arbitrary page data.
+    if (['standby', 'connecting', 'reconnecting', 'offline', 'ready'].includes(status)) milestones.lastUIStatus = status;
+    return status === 'ready';
+  }, 40_000);
+  const readyMs = milestones.readyMs = elapsed(start);
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
   const viewport = await page.evaluate(() => ({ innerWidth, innerHeight, scrollWidth: document.documentElement.scrollWidth }));
@@ -60,7 +69,7 @@ async function join(client) {
   requireCheck(observer.details.pageErrors === 0, 'Guest arena raised an uncaught page error');
   client.trace = trace;
   requireCheck(!values['zero-click'] || initial === 'automatic', 'Guest entry required a deploy action despite the zero-click release gate');
-  return { joinActions: initial === 'automatic' ? 0 : 1, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
+  return { joinActions: milestones.joinActions, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
 }
 
 function sameTick(left, right, filter, since = -Infinity) {
@@ -91,6 +100,7 @@ async function sharedWorld(desktop, mobile) {
 
 async function desktopMoveAndFire(desktop, mobile) {
   const { trace, page } = desktop;
+  await page.bringToFront();
   const id = trace.welcome.id;
   for (const key of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
     await until('desktop guest alive', () => isSelf(trace), 16_000);
@@ -135,6 +145,7 @@ async function desktopMoveAndFire(desktop, mobile) {
 
 async function touchMoveAndFire(mobile, desktop) {
   const { context, page, trace } = mobile;
+  await page.bringToFront();
   const leftStick = page.locator('#move-stick');
   const rightStick = page.locator('#aim-stick');
   requireCheck(await leftStick.isVisible() && await rightStick.isVisible(), 'Touch movement and aim controls are not visible');
@@ -181,6 +192,7 @@ async function touchMoveAndFire(mobile, desktop) {
 
 async function keyboardHelp(client) {
   const { page, trace } = client;
+  await page.bringToFront();
   const help = page.locator('#help-button');
   const dialog = page.locator('#controls-dialog');
   requireCheck(await help.isVisible(), 'No visible controls help');
@@ -192,8 +204,13 @@ async function keyboardHelp(client) {
   await page.keyboard.down('Space');
   try { await delay(240); } finally { await page.keyboard.up('Space'); }
   requireCheck(!after(trace.inputs, before).some((i) => i.fire === true), 'Game fires behind open controls dialog');
+  await dialog.evaluate((el) => {
+    el.dataset.qaDidClose = 'no';
+    el.addEventListener('close', () => { el.dataset.qaDidClose = 'yes'; }, { once: true });
+  });
   await page.keyboard.press('Escape');
-  await until('controls help dismisses from Escape', async () => !await dialog.isVisible(), 3_000);
+  await until('controls close event runs after Escape', async () => !await dialog.isVisible()
+    && await dialog.getAttribute('data-qa-did-close', { timeout: 750 }) === 'yes', 3_000);
   const returned = await help.evaluate((el) => document.activeElement === el);
   requireCheck(returned, 'Keyboard focus did not return to controls opener after dismissal');
   return { openedByKeyboard: true, noFireBehindHelp: true, escapeCloses: true, focusRestored: true };
@@ -234,13 +251,16 @@ async function reconnectFixture(desktop, mobile) {
 
 async function run() {
   const target = parseTarget(values);
+  requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
-  requireCheck(!values['disconnect-fixture'] || values.local, 'Injected disconnect is limited to loopback');
+  requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
   const report = await reportFor(target, 'browser', values.evidence);
+  report.evidence.profile = values.profile;
+  report.evidence.navigation = {};
   let browser;
   try {
     report.evidence.release = await report.check('target revision', () => verifyRevision(target));
-    browser = await launch();
+    browser = await launch(target);
     report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
     const profiles = [['desktop', { viewport: { width: 1366, height: 768 } }],
@@ -248,18 +268,21 @@ async function run() {
     const clients = {};
     let failed = false;
     for (const [kind, profile] of profiles) {
+      if (values.profile !== 'both' && values.profile !== kind) continue;
       const context = await browser.newContext(profile);
       const page = await context.newPage();
-      const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [] };
+      const milestones = report.evidence.navigation[kind] = {};
+      const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
       if (values['disconnect-fixture'] && kind === 'desktop') await page.routeWebSocket('**/play', (route) => {
         client.routedSockets.push(route);
         route.connectToServer();
       });
       clients[kind] = client;
-      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client)).catch(() => { failed = true; });
+      await report.check(`${kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
+      milestones.assetAndScriptErrors = { ...client.observer.details };
     }
     const { desktop, touch } = clients;
-    if (desktop.trace && touch.trace) {
+    if (desktop?.trace && touch?.trace) {
       const since = performance.now();
       await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
       await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
@@ -273,17 +296,17 @@ async function run() {
         return { desktop: a, touch: b };
       }).catch(() => { failed = true; });
     } else {
-      report.skip('mutual visibility, controls and cadence', 'Requires both browser clients to join');
+      report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
     }
-    if (desktop.trace) {
+    if (desktop?.trace) {
       await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });
       await report.check('guest DOM accessibility baseline', () => auditGuestDom(desktop)).catch(() => { failed = true; });
     } else report.skip('keyboard help and guest DOM checks', 'Requires a desktop guest');
-    if (values['disconnect-fixture'] && desktop.trace && touch.trace) {
+    if (values['disconnect-fixture'] && desktop?.trace && touch?.trace) {
       await report.check('client recovers from injected loopback WebSocket disconnect', () => reconnectFixture(desktop, touch)).catch(() => { failed = true; });
     }
     if (values['guest-screenshots']) {
-      for (const client of [desktop, touch].filter(({ trace }) => trace)) {
+      for (const client of [desktop, touch].filter((candidate) => candidate?.trace)) {
         await report.check(`${client.kind} local guest screenshot capture`, async () => {
           await client.page.screenshot({ path: `${report.dir}/${client.kind}-guest.png`, timeout: 35_000 });
           return { filename: `${client.kind}-guest.png`, mode: 'loopback only' };
@@ -296,7 +319,7 @@ async function run() {
     process.stderr.write(`${humanSafeError(error)}\n`);
     process.exitCode = 1;
   } finally {
-    try { await browser?.close(); } finally { await report.finish(); }
+    try { await report.finish(); } finally { await browser?.close(); }
   }
 }
 

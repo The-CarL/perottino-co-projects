@@ -66,6 +66,7 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
     await form.heading('Your account');
     await rememberSession();
     assert.equal(await form.button('Live operations').count(), 0);
+    await form.dialog.getByRole('heading', { name: 'Career rank', exact: true }).waitFor();
     step = 'customize and recycle the game session';
     await form.field('Operator skin').selectOption('ember');
     await form.field('Display name').fill('Browser Test Pilot');
@@ -95,7 +96,7 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
 async function verifyFixtureBrowser() {
   const { createFixture, startIdentityFixture } = await import('./identity-fixture.mjs');
   const fixture = createFixture();
-  const { origin, close } = await startIdentityFixture(fixture);
+  const { origin, identity, close } = await startIdentityFixture(fixture);
   let browser, stage = 'launch';
   try {
     browser = await launch();
@@ -121,6 +122,15 @@ async function verifyFixtureBrowser() {
     assert.equal(await form.field('Display name').inputValue(), 'Fixture Pilot');
     assert.equal(await form.button('Live operations').count(), 0);
     assert.ok(await form.dialog.evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
+    stage = 'career rank and next milestone';
+    const career = form.dialog.getByRole('region', { name: 'Career rank', exact: true });
+    await career.getByText('Cadet', { exact: true }).waitFor();
+    assert.equal(await career.getByRole('progressbar', { name: 'Career points toward Field Pilot' }).getAttribute('value'), '0');
+    const id = await page.evaluate(async () => (await (await fetch('/api/account')).json()).account.id);
+    await identity.onStats(id, { kills: 6 });
+    await form.button('Refresh account').click();
+    await career.getByText('Field Pilot', { exact: true }).waitFor();
+    await career.getByText('30 / 120 career points · Next rank: Vanguard').waitFor();
     await form.button('Sign out').click();
     await form.heading('Sign in');
     stage = 'password recovery and re-entry';
@@ -133,6 +143,7 @@ async function verifyFixtureBrowser() {
     await form.button('Reset password').click();
     await login(form, email, after);
     await form.heading('Your account');
+    await career.getByText('Field Pilot', { exact: true }).waitFor();
     await form.button('Sign out').click();
     stage = 'owner-only Live Ops in fixture';
     const ownerSecret = `Test-${randomUUID()}`;
@@ -145,7 +156,7 @@ async function verifyFixtureBrowser() {
     await form.button('Apply live config').click();
     await form.dialog.getByRole('status').getByText(/^Live configuration applied\.$/).waitFor();
     assert.equal(await form.field('AI combatants').inputValue(), '9');
-    console.log(JSON.stringify({ result: 'pass', transport: 'Chromium mobile loopback fixture', stages: ['signup', 'confirmation', 'login', 'recovery', 're-entry', 'non-admin denial', 'synthetic-owner live config'], viewport: '320x480' }));
+    console.log(JSON.stringify({ result: 'pass', transport: 'Chromium mobile loopback fixture', stages: ['signup', 'confirmation', 'login', 'career rank and next milestone', 'recovery', 're-entry', 'non-admin denial', 'synthetic-owner live config'], viewport: '320x480' }));
   } catch (error) {
     console.error(JSON.stringify({ result: 'failed', stage, class: error.name }));
     process.exitCode = 1;

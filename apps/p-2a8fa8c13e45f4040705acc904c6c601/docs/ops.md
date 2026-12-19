@@ -119,8 +119,9 @@ Git ref, mutable tag, or the smoke artifact:
 ```
 
 This scales to 0, waits until the old authority is STOPPED and the target group
-empty, then starts 1 from the recorded full ARN. Plan for a brief HTTPS 503,
-WebSocket disconnect, and a fresh in-memory match on replacement. Account
+empty, then starts 1 from the recorded full ARN. Plan for a maintenance
+interval of several minutes: HTTPS may return 503, WebSockets disconnect,
+and replacement starts a fresh in-memory match. Account
 profiles/stats/config that were successfully persisted are preserved; live
 positions and match-local score are not durable, and abrupt loss can lose
 unflushed deltas. Monitor app TERM logs and reverify persistence and reconnect.
@@ -188,3 +189,10 @@ task, 0 pending, matching digest and 1 healthy ALB target. Verified Amazon
 certificate via owned ALB with exact game hostname and SNI; `/healthz`
 returned smoke revision and `/` returned explicit 503. No public game DNS
 record was created for smoke.
+
+Pre-DNS pause/resume rehearsal 01:38:50–01:45:18 UTC: scaled to zero, verified
+the original task STOPPED and target group empty, confirmed exact-host TLS
+503, then restarted the same pinned ARN into a different task and rechecked
+one healthy target and the expected digest. The end-to-end operator run was
+6m28s; it was not a measured customer outage. The public launch has no
+earlier playable revision to roll back to.

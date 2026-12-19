@@ -1,13 +1,13 @@
 import { parseArgs } from 'node:util';
 import WebSocket from 'ws';
-import { humanSafeError, parseTarget, reportFor, requireCheck, verifyRevision } from './support.mjs';
+import { humanSafeError, parseTarget, reportFor, requestTarget, requireCheck, verifyRevision } from './support.mjs';
 
 const { values } = parseArgs({ options: { origin: { type: 'string' }, revision: { type: 'string' },
-  local: { type: 'boolean' }, evidence: { type: 'boolean' }, 'identity-fixture': { type: 'boolean' } } });
+  local: { type: 'boolean' }, evidence: { type: 'boolean' }, 'identity-fixture': { type: 'boolean' }, 'staged-alb': { type: 'string' } } });
 const target = parseTarget(values);
 requireCheck(!values['identity-fixture'] || values.local, 'Fixture identity marker only applies to loopback');
 const report = await reportFor(target, 'boundary', values.evidence);
-const get = (path, init = {}) => fetch(`${target.origin}${path}`, { cache: 'no-store', redirect: 'manual', signal: AbortSignal.timeout(8_000), ...init });
+const get = (path, init) => requestTarget(target, path, init);
 
 function originRejection() {
   const url = new URL('/play', target.origin);

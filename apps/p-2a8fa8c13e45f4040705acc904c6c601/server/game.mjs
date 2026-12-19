@@ -82,6 +82,7 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
   const accounts = new Map();
   const upgrades = new Set();
   const finishing = new Set();
+  const finishingSessions = new Map();
   const logoutFences = new Map();
   const sourceCounts = new Map();
   const tickSamples = new Float64Array(256);
@@ -165,20 +166,34 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     if (accounts.get(peer.accountId) === peer) accounts.delete(peer.accountId);
     world.remove(peer.player.id);
     if (peer.accountId && !peer.revoked && (peer.checking || peer.writing || Object.keys(peer.delta).length)) {
+      const { promise: signedOut, resolve: release } = Promise.withResolvers();
+      peer.releaseFinalizer = release;
+      const key = peer.sessionKey;
+      const pending = key ? (finishingSessions.get(key) ?? new Set()) : null;
+      if (pending) {
+        pending.add(peer);
+        finishingSessions.set(key, pending);
+      }
       const task = (async () => {
         // Logout was just authorized by the HTTP handler for this exact
-        // session, so an unrelated periodic read cannot delay its drain.
-        const writeWait = peer.logoutAuthorized ? 1000 : 2400;
-        if (!peer.logoutAuthorized) await peer.checking;
-        if (peer.writing) await withDeadline(peer.writing, writeWait);
+        // session; it can take over even after the socket already closed.
+        if (!peer.logoutAuthorized && peer.checking) await Promise.race([peer.checking, signedOut]);
+        if (!peer.logoutAuthorized && peer.writing) await Promise.race([withDeadline(peer.writing, 2400), signedOut]);
+        if (peer.logoutAuthorized && peer.writing) await withDeadline(peer.writing, 1000);
         if (Object.keys(peer.delta).length && !peer.writing) {
+          if (!peer.logoutAuthorized) await Promise.race([checkAccount(peer), signedOut]);
           if (peer.logoutAuthorized) void flush(peer);
-          else await checkAccount(peer);
-          if (peer.writing) await withDeadline(peer.writing, writeWait);
+          if (peer.writing) await withDeadline(peer.writing, peer.logoutAuthorized ? 1000 : 2400);
         } else if (Object.keys(peer.delta).length) {
           statsErrors++;
         }
-      })().finally(() => finishing.delete(task));
+      })().finally(() => {
+        finishing.delete(task);
+        if (pending) {
+          pending.delete(peer);
+          if (!pending.size) finishingSessions.delete(key);
+        }
+      });
       finishing.add(task);
       peer.finalizing = task;
     }
@@ -204,12 +219,22 @@ export function installGame({ server, origin, config, onStats, sessionFor, trust
     pruneFences(now);
     const existing = logoutFences.get(sessionKey);
     if (existing?.id === id) return existing.task;
-    const peer = accounts.get(id);
-    if (!peer || peer.sessionKey !== sessionKey || peer.revoked) return Promise.resolve();
     const fence = { id, until: now + LOGOUT_FENCE_MS, task: null };
+    // An upgrade already awaiting verification may not have a seat yet.
     if (logoutFences.size < MAX_LOGOUT_FENCES) logoutFences.set(sessionKey, fence);
-    peer.logoutAuthorized = true;
-    fence.task = withDeadline(Promise.resolve(kick(peer, 1000, 'Signed out')), 2200).then(() => undefined);
+    const pending = [...(finishingSessions.get(sessionKey) ?? [])];
+    const active = accounts.get(id);
+    if (active?.sessionKey === sessionKey) pending.push(active);
+    const tasks = [];
+    for (const peer of pending) {
+      if (peer.accountId !== id || peer.revoked) continue;
+      peer.logoutAuthorized = true;
+      peer.releaseFinalizer?.();
+      tasks.push(kick(peer, 1000, 'Signed out'));
+    }
+    fence.task = tasks.length
+      ? withDeadline(Promise.allSettled(tasks), 2200).then(() => undefined)
+      : Promise.resolve();
     return fence.task;
   }
 

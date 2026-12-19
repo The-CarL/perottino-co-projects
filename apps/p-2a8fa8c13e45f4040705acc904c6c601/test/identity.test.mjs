@@ -39,7 +39,7 @@ test('guest, native signup, confirmation, recovery, durable profile and session 
   const logged = await act(first, 'login', { email, password: pass });
   assert.equal(logged.status, 200);
   assert.match(logged.cookieSet, /^__Host-iron-session=[A-Za-z0-9_-]{43}; Path=\/; Max-Age=28800; HttpOnly; Secure; SameSite=Strict$/);
-  assert.deepEqual(Object.keys(logged.result.account).sort(), ['achievements','admin','id','name','preferences','progress','skin']);
+  assert.deepEqual(Object.keys(logged.result.account).sort(), ['achievements','admin','career','id','name','preferences','progress','skin']);
   const mine = logged.result.account.id;
   assert.equal(logged.result.account.name, 'Night Relay');
   assert.equal(logged.result.account.skin, 'desert');
@@ -81,6 +81,29 @@ test('guest, native signup, confirmation, recovery, durable profile and session 
   assert.equal((await act(first, 'login', { email, password: pass })).status, 401);
   assert.equal((await act(first, 'login', { email, password: newPass })).status, 200);
   assert.deepEqual(await account(first), saved);
+});
+
+test('cosmetic career ranks advance at exact persisted-stat milestones and cannot be edited', async (t) => {
+  const fixture = createFixture(), pass = password(), email = 'career@fixture.invalid';
+  const id = fixture.seed(email, pass);
+  const app = await startIdentityFixture(fixture);
+  t.after(app.close);
+  const pilot = client(app.origin);
+  const account = (who) => who.request('/api/account').then(({ result }) => result.account);
+  const cadet = { rank: 'Cadet', points: 0, next: { rank: 'Field Pilot', points: 30 } };
+  assert.deepEqual((await act(pilot, 'login', { email, password: pass })).result.account.career, cadet);
+  assert.equal((await patch(pilot, '/api/account/profile', { career: { points: 900 } })).status, 400);
+  assert.deepEqual((await account(pilot)).career, cadet);
+  await app.identity.onStats(id, { kills: 5, seconds: 299 });
+  assert.deepEqual((await account(pilot)).career, { ...cadet, points: 29 });
+  await app.identity.onStats(id, { seconds: 1 });
+  const promoted = { rank: 'Field Pilot', points: 30, next: { rank: 'Vanguard', points: 120 } };
+  assert.deepEqual((await account(pilot)).career, promoted);
+  await act(pilot, 'logout');
+  assert.equal(await account(pilot), null);
+  assert.deepEqual((await act(pilot, 'login', { email, password: pass })).result.account.career, promoted);
+  for (let batch = 0; batch < 2; batch++) await app.identity.onStats(id, { kills: 100 });
+  assert.deepEqual((await account(pilot)).career, { rank: 'Meridian Veteran', points: 1030, next: null });
 });
 
 test('admin requires both independently pinned subject and exact verified owner; config uses CAS and persists', async (t) => {

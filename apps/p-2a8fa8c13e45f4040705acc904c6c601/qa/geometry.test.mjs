@@ -27,6 +27,10 @@ test('parses exact local/HTTPS origins and requires a handed-off public revision
   assert.throws(() => parseTarget({ origin: 'https://example.test/path', revision }), /bare origin/);
   assert.throws(() => parseTarget({ origin: 'https://example.test', local: true }), /loopback/);
   assert.throws(() => parseTarget({ origin: 'http://example.test', revision }), /public HTTPS/);
+  const game = 'https://game.apps.co.carloperottino.com';
+  assert.match(parseTarget({ origin: game, revision, 'staged-alb': 'owned-alb-example.us-east-1.elb.amazonaws.com' }).mode, /not public DNS/);
+  assert.throws(() => parseTarget({ origin: 'https://example.test', revision, 'staged-alb': 'owned-alb-example.us-east-1.elb.amazonaws.com' }), /approved Iron Meridian/);
+  assert.throws(() => parseTarget({ origin: game, revision, 'staged-alb': 'wrong.example.test' }), /verified us-east-1 ALB/);
 });
 
 test('trace records only exact input acks and never needs frame disclosure for timing', () => {

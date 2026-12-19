@@ -374,6 +374,70 @@ test('HTTP sign-out drain fences the exact session and saves progress before rev
   assert.equal((await renewed.wait()).players.find((p) => p.id === renewed.welcome.id).name, 'Verified Driver');
 });
 
+test('sign-out still saves authorized progress when the socket closed just before the HTTP request', async (t) => {
+  const account = { id: 'verified-fixture', sessionKey: 'closing-login' };
+  const checking = Promise.withResolvers();
+  const allowCheck = Promise.withResolvers();
+  let lookups = 0;
+  let valid = true;
+  const writes = [];
+  const { join, game } = await fixture(t, {
+    sessionFor: async () => {
+      if (++lookups > 1) {
+        checking.resolve(true);
+        await allowCheck.promise;
+      }
+      return valid ? account : null;
+    },
+    onStats: async (id, delta) => {
+      assert.equal(valid, true);
+      writes.push({ id, delta });
+    },
+  });
+  const signed = await join();
+  signed.send(frame(1, { fire: true }));
+  await signed.wait((packet) => packet.ack === 1 && packet.events.some((e) => e.kind === 'fire'));
+  signed.socket.terminate();
+  try {
+    assert.equal(await Promise.race([checking.promise, sleep(1000, false, { ref: false })]), true);
+    assert.equal(game.status().humans, 0);
+    await game.drainSession({ ...account, sessionKey: 'different-login' });
+    assert.deepEqual(writes, []);
+    await game.drainSession(account);
+    valid = false;
+    assert.deepEqual(writes, [{ id: 'verified-fixture', delta: { shots: 1 } }]);
+  } finally {
+    allowCheck.resolve();
+  }
+});
+
+test('sign-out fences an exact-session upgrade even before it attaches to the battlefield', async (t) => {
+  const account = { id: 'verified-fixture', sessionKey: 'pending-login' };
+  const verifying = Promise.withResolvers();
+  const allowUpgrade = Promise.withResolvers();
+  const { connect, game } = await fixture(t, {
+    sessionFor: async () => {
+      verifying.resolve(true);
+      await allowUpgrade.promise;
+      return account;
+    },
+  });
+  const pending = connect();
+  const outcome = Promise.race([
+    once(pending, 'open').then(() => 'attached'),
+    sleep(2500, 'no outcome', { ref: false }),
+  ]).catch((error) => error.message);
+  try {
+    assert.equal(await Promise.race([verifying.promise, sleep(1000, false, { ref: false })]), true);
+    assert.equal(game.status().humans, 0);
+    await game.drainSession(account);
+  } finally {
+    allowUpgrade.resolve();
+  }
+  assert.match(await outcome, /Unexpected server response: 409/);
+  assert.equal(game.status().humans, 0);
+});
+
 test('revoking a session also removes an authenticated socket left open', { timeout: 16000 }, async (t) => {
   let active = true;
   const writes = [];
