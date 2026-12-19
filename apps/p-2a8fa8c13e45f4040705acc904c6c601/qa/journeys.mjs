@@ -19,7 +19,7 @@ const isSelf = (trace) => trace.self()?.alive;
 const ownShot = (state, id) => state.shots.some((shot) => shot.owner === id)
   || state.events?.some((event) => event.kind === 'fire' && event.actor === id);
 
-async function join(client, report) {
+async function join(client) {
   const { page, observer, origin } = client;
   const start = performance.now();
   const response = await page.goto(origin, { waitUntil: 'commit', timeout: 25_000 });
@@ -59,7 +59,6 @@ async function join(client, report) {
   requireCheck(observer.details.failedSameOriginAssets === 0, 'Guest arena assets failed to load');
   requireCheck(observer.details.pageErrors === 0, 'Guest arena raised an uncaught page error');
   client.trace = trace;
-  if (values['guest-screenshots']) await page.screenshot({ path: `${report.dir}/${client.kind}-guest.png`, timeout: 35_000 });
   requireCheck(!values['zero-click'] || initial === 'automatic', 'Guest entry required a deploy action despite the zero-click release gate');
   return { joinActions: initial === 'automatic' ? 0 : 1, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
 }
@@ -257,7 +256,7 @@ async function run() {
         route.connectToServer();
       });
       clients[kind] = client;
-      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client, report)).catch(() => { failed = true; });
+      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client)).catch(() => { failed = true; });
     }
     const { desktop, touch } = clients;
     if (desktop.trace && touch.trace) {
@@ -282,6 +281,14 @@ async function run() {
     } else report.skip('keyboard help and guest DOM checks', 'Requires a desktop guest');
     if (values['disconnect-fixture'] && desktop.trace && touch.trace) {
       await report.check('client recovers from injected loopback WebSocket disconnect', () => reconnectFixture(desktop, touch)).catch(() => { failed = true; });
+    }
+    if (values['guest-screenshots']) {
+      for (const client of [desktop, touch].filter(({ trace }) => trace)) {
+        await report.check(`${client.kind} local guest screenshot capture`, async () => {
+          await client.page.screenshot({ path: `${report.dir}/${client.kind}-guest.png`, timeout: 35_000 });
+          return { filename: `${client.kind}-guest.png`, mode: 'loopback only' };
+        }).catch(() => {});
+      }
     }
     report.evidence.releaseAfter = await report.check('unchanged target revision after checks', () => verifyRevision(target)).catch(() => { failed = true; });
     if (failed) process.exitCode = 1;
