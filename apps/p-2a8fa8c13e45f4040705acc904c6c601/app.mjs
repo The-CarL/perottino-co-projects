@@ -155,9 +155,14 @@ export async function createApplication({
       else if (!res.writableEnded) res.destroy();
     });
   });
-  // Let the game own /play; close unmatched upgrade paths here (no protocol fallback).
+  // Let the game validate every /play upgrade (including disallowed queries).
+  // Unrelated paths never reach a second protocol implementation.
   server.on('upgrade', (req, socket) => {
-    if (req.url !== '/play' || closing) socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    if (req.url?.split('?', 1)[0] === '/play' && !closing) return;
+    socket.on('error', () => socket.destroy());
+    const status = closing ? '503 Service Unavailable' : '404 Not Found';
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.setTimeout(750, () => socket.destroy());
   });
   game = (gameInstaller ?? (await import('./server/game.mjs')).installGame)({
     server, origin, config: identity.config, onStats: identity.onStats, sessionFor: identity.sessionFor,
