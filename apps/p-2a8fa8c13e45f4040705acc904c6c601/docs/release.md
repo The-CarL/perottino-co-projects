@@ -24,8 +24,13 @@ revision, not its capability coverage.
   At 02:12 UTC, the same source on the dedicated application workload role
   passed a fresh exact-host pre-DNS probe: expected login 401, guest
   admin and foreign Origin denied, two guests in one world, and successful
-  guest reconnect. This proves the dependency path recovered, not that a
-  real user signed in through the public site.
+  guest reconnect. A separate no-mail test through the same pre-DNS hosted
+  build then passed successful sign-in, customization and persisted play
+  progress, a browser account-panel flow and exact-device sign-out. The
+  operator verified cleanup of both temporary users and all seven tracked
+  synthetic rows (`iron-meridian/identity-staged-full-0a270ac.log` v1).
+  This does not cover public DNS, real confirmation or recovery mail, or
+  the founder's account.
 - On `0a270ac`, two own guest sessions with the normal eight bots on the
   ALB measured about 102 ms p95 input-to-authoritative-ack and 41 kB/s
   average decoded game snapshots per client during an 8-second sample.
@@ -33,13 +38,16 @@ revision, not its capability coverage.
 - The original spawns shared world state but generally did not share a
   camera view. The first-arrival correction (`2db503d`, `b834d4f`) has
   positive model coverage (320 sampled fresh pairs each with zero and eight
-  bots; both projected views, clear ground line of sight). In a controlled
-  loopback run, an ordinary WebSocket peer saw the Chromium touch browser
-  drive and shoot. A separate two-client protocol test passed damage, KO,
-  respawn and subsequent movement. Neither result substitutes for actual
-  simultaneous browser combat. See [independent QA](qa.md) for the test
-  matrix and partial results. Cold start on a constrained software renderer
-  has been slow; receiving a snapshot does not imply usable rendered play.
+  bots; both projected views, clear ground line of sight). Independent QA
+  used an ordinary WebSocket peer to witness the Chromium touch browser
+  drive and shoot. In separate loopback tests, Creative verified a hit
+  from each browser profile against a stationary guest
+  (`iron-meridian/verification/peer-fire-fd2b335c.json` v1). A separate
+  two-client protocol test passed damage, KO, respawn and subsequent
+  movement. These results do not substitute for simultaneous browser
+  combat. See [independent QA](qa.md) for the test matrix and partial
+  results. Cold start on a constrained software renderer has been slow;
+  receiving a snapshot does not imply usable rendered play.
 - Identity fixtures passed recovery and session invalidation, and a live
   bot count change from zero to three on two existing connections. The
   production founder pin stays absent until verified enrollment. No
