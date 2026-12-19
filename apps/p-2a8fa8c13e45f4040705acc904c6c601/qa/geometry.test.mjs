@@ -53,7 +53,12 @@ test('trace pins the first own state for the initial pairing window', () => {
   const state = (now, players) => JSON.stringify({ type: 'state', tick: now, now, players, shots: [] });
   trace.received(state(10, [{ id: 'other' }]));
   assert.equal(trace.firstOwnStateServerMs, null);
-  trace.received(state(20, [{ id: 'synthetic' }]));
-  trace.received(state(30, [{ id: 'synthetic' }]));
+  assert.equal(trace.firstOwnState, null);
+  const paired = [{ id: 'synthetic', deaths: 0 }, { id: 'other', deaths: 0 }];
+  trace.received(state(20, paired));
+  for (let now = 30; now < 220; now++) trace.received(state(now, [{ id: 'synthetic', deaths: 1 }]));
   assert.equal(trace.firstOwnStateServerMs, 20);
+  assert.equal(trace.firstOwnState.now, 20);
+  assert.deepEqual(trace.firstOwnState.players, paired);
+  assert.equal(trace.states.some(({ frame }) => frame === trace.firstOwnState), false);
 });

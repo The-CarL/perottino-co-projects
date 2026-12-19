@@ -91,13 +91,14 @@ export async function verifyRevision(target) {
   return { revision: /^[a-f0-9]{7,40}$/i.test(health.revision) ? health.revision : '(local revision not a SHA)', healthMs: elapsed(start) };
 }
 
-export async function launch(target) {
+export async function launch(target, { automaticAngle = false } = {}) {
   const packaged = '/usr/bin/chromium-headless-shell';
   let executablePath = process.env.QA_CHROMIUM || packaged;
   if (!process.env.QA_CHROMIUM) {
     try { await access(packaged, constants.X_OK); } catch { executablePath = undefined; }
   }
-  const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'];
+  const args = ['--enable-unsafe-swiftshader'];
+  if (!automaticAngle) args.push('--use-angle=swiftshader');
   if (target?.stagedAlb) {
     const exactHost = new URL(target.origin).hostname;
     args.push('--no-proxy-server', `--host-resolver-rules=MAP ${exactHost} ${target.stagedAlb}`);
@@ -161,7 +162,7 @@ const appendBounded = (array, entry, max) => {
 
 export function createArenaTrace() {
   return {
-    welcome: null, latest: null, firstOwnStateServerMs: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
+    welcome: null, latest: null, firstOwnStateServerMs: null, firstOwnState: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
     received(payload) {
       const frame = decode(payload);
       if (!frame) { this.badFrames++; return; }
@@ -175,6 +176,7 @@ export function createArenaTrace() {
       this.latest = frame;
       if (this.firstOwnStateServerMs === null && this.welcome && frame.players.some((p) => p?.id === this.welcome.id)) {
         this.firstOwnStateServerMs = frame.now;
+        this.firstOwnState = frame;
       }
       appendBounded(this.states, { frame, at }, 180);
       // Sample only an exact acknowledged sequence so skipped inputs do not inflate a duration.
