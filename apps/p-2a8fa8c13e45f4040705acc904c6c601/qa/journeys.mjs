@@ -65,8 +65,17 @@ async function join(client) {
   milestones.retainedFirstSocketAtReady = trace === firstTrace;
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
-  const viewport = await page.evaluate(() => ({ innerWidth, innerHeight, scrollWidth: document.documentElement.scrollWidth }));
-  requireCheck(viewport.scrollWidth <= viewport.innerWidth + 1, 'Guest view overflows horizontally');
+  const viewport = milestones.viewport = await page.evaluate(() => {
+    const { clientWidth, scrollWidth } = document.documentElement;
+    const { left, right } = document.querySelector('#account-button').getBoundingClientRect();
+    return { innerWidth, innerHeight, clientWidth, scrollWidth, visualWidth: visualViewport?.width ?? null,
+      accountButtonLeft: Math.round(left), accountButtonRight: Math.round(right) };
+  });
+  // When content overflows a mobile viewport, innerWidth can grow along with
+  // scrollWidth. The document client width remains the available viewport.
+  requireCheck(viewport.scrollWidth <= viewport.clientWidth + 1, 'Guest view overflows the available viewport horizontally');
+  requireCheck(viewport.accountButtonLeft >= -1 && viewport.accountButtonRight <= viewport.clientWidth + 1,
+    'Account button falls outside the visible page');
   const canvasSize = await canvas.evaluate((el) => ({ width: el.width, height: el.height }));
   requireCheck(canvasSize.width > 64 && canvasSize.height > 64, 'Canvas did not initialize a play-sized render surface');
   requireCheck(trace.welcome.map?.width > 0 && trace.welcome.map?.height > 0 && trace.welcome.tickRate > 0, 'Invalid welcome: no usable map or tick rate');
@@ -355,8 +364,9 @@ async function run() {
     browser = await launch(target);
     report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
+    const compactPhone = { width: 320, height: 568 };
     const profiles = [['desktop', { viewport: values['compact-desktop'] ? { width: 900, height: 620 } : { width: 1366, height: 768 } }],
-      ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: { width: 320, height: 568 } } : {}) }]];
+      ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: compactPhone, screen: compactPhone } : {}) }]];
     const clients = {};
     let failed = false;
     for (const [kind, profile] of profiles) {
