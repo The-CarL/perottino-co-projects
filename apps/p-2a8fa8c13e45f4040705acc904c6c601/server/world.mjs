@@ -14,6 +14,8 @@ const SHOT_LIFETIME = 3000;
 const SHIELD_MS = 1100;
 const ARRIVAL_WINDOW_MS = 60000;
 const IDLE_ARRIVAL_GRACE_MS = 12000;
+const PAIRED_ARRIVAL_GRACE_MS = 18000;
+const QUIET_REJOIN_COOLDOWN_MS = 30000;
 const BOTS = [
   'Rivet', 'Cinder', 'Vesper', 'Switchback', 'Silt', 'Anvil', 'Glint', 'Rook',
   'Junction', 'Quarry', 'Volt', 'Rime', 'Sable', 'Dune', 'Forge', 'Flint',
@@ -73,6 +75,7 @@ export class Battlefield {
     this.waypoint = buildNavigation(map, TANK_RADIUS);
     this.spawns = [];
     this.arrivalAnchors = new WeakMap();
+    this.quietGraceRetryAt = 0;
     const columns = Math.max(2, Math.floor(map.width / 12));
     const rows = Math.max(2, Math.floor(map.height / 12));
     for (let j = 0; j < rows; j++) for (let i = 0; i < columns; i++) {
@@ -105,21 +108,29 @@ export class Battlefield {
       x: this.map.width / 2, y: this.map.height / 2, a: 0, aim: 0,
       vx: 0, vy: 0, hp: 0, alive: false, kills: 0, deaths: 0,
       respawnAt: this.time, shieldUntil: 0, nextFire: this.time,
-      firstSpawnAt: -Infinity, arrivalPaired: false, arrivalGraceUntil: 0,
+      firstSpawnAt: -Infinity, arrivalPaired: false, arrivalGraceUntil: 0, arrivalGraceUsed: false,
       input: zero, inputAt: -Infinity, ack: 0, playedTicks: 0,
       thinkAt: 0, goal: null, target: null, course: 0, strafe: 1,
     };
     this.players.set(id, player);
-    if (!bot) {
-      // Never carry quiet entry protection into a human-vs-human encounter.
-      for (const other of this.players.values()) if (other !== player && !other.bot) this.endArrivalGrace(other);
-    }
     this.spawn(player);
+    if (!bot && !player.arrivalPaired) {
+      // No quiet grace in busy rooms or when there was no safe rendezvous.
+      for (const other of this.players.values()) if (other !== player && !other.bot) other.arrivalGraceUntil = 0;
+    }
     return player;
   }
 
   remove(id) {
-    if (!this.players.delete(id)) return false;
+    const player = this.players.get(id);
+    if (!player) return false;
+    this.players.delete(id);
+    // Guest reconnects have no stable identity; don't reissue grace when the
+    // pair reloads together. This does not disable normal spawn placement.
+    if (player.arrivalGraceUsed) this.quietGraceRetryAt = this.time + QUIET_REJOIN_COOLDOWN_MS;
+    if (!player.bot && player.arrivalPaired) {
+      for (const other of this.players.values()) if (!other.bot) other.arrivalGraceUntil = 0;
+    }
     this.shots = this.shots.filter((shot) => shot.owner !== id);
     return true;
   }
@@ -129,6 +140,7 @@ export class Battlefield {
     if (!p || p.bot || input.seq <= (p.input.seq ?? 0)) return false;
     p.input = input;
     p.inputAt = this.time;
+    if (p.arrivalGraceUntil && (input.mx || input.my || input.fire)) p.arrivalGraceUntil = 0;
     return true;
   }
 
@@ -140,12 +152,6 @@ export class Battlefield {
       ...(a !== undefined ? { a: quantize(a) } : {}),
     });
     if (this.events.length > 384) this.events.shift();
-  }
-
-  endArrivalGrace(p) {
-    if (!p.arrivalGraceUntil) return;
-    p.arrivalGraceUntil = 0;
-    p.shieldUntil = Math.min(p.shieldUntil, p.firstSpawnAt + SHIELD_MS);
   }
 
   spawn(p) {
@@ -195,9 +201,17 @@ export class Battlefield {
     }
     if (!chosen) { p.respawnAt = this.time + 500; return false; }
     if (first) p.firstSpawnAt = this.time;
+    let arrivalGraceUntil = quietAnchor && this.time >= this.quietGraceRetryAt
+      ? this.time + IDLE_ARRIVAL_GRACE_MS : 0;
     if (partner) {
       p.arrivalPaired = true;
       partner.arrivalPaired = true;
+      // Keep a successful quiet rendezvous intact while both browsers draw it.
+      // An active or expired first arrival cannot receive a second grace period.
+      if (bots.length && partner.arrivalGraceUntil > this.time) {
+        arrivalGraceUntil = this.time + PAIRED_ARRIVAL_GRACE_MS;
+        partner.arrivalGraceUntil = arrivalGraceUntil;
+      }
     }
     const heading = Math.atan2(this.map.height / 2 - chosen.y, this.map.width / 2 - chosen.x);
     p.x = chosen.x;
@@ -207,10 +221,11 @@ export class Battlefield {
     p.hp = this.config.maxHp;
     p.alive = true;
     p.respawnAt = 0;
-    // Let the idle first human open a second device without being farmed by
-    // ambient bots. Any movement/fire or another human arrival ends the grace.
-    p.arrivalGraceUntil = quietAnchor ? this.time + IDLE_ARRIVAL_GRACE_MS : 0;
-    p.shieldUntil = p.arrivalGraceUntil || this.time + SHIELD_MS;
+    // Quiet grace is strictly against ambient bots and independent of the
+    // ordinary spawn shield. It doesn't change when human opponents can hit.
+    p.arrivalGraceUntil = arrivalGraceUntil;
+    if (arrivalGraceUntil) p.arrivalGraceUsed = true;
+    p.shieldUntil = this.time + SHIELD_MS;
     p.nextFire = this.time;
     p.thinkAt = this.time + this.random() * 260;
     p.goal = p.target = null;
@@ -243,7 +258,7 @@ export class Battlefield {
     let power = dist(goal, p) > 0.2 ? 0.69 + difficulty * 0.23 : 0;
     let aim = p.a;
     let fire = false;
-    if (target?.alive) {
+    if (target?.alive && target.arrivalGraceUntil <= this.time) {
       const distance = dist(target, p);
       const visible = distance < 41 && firstWall(p.x, p.y, target.x, target.y, this.map, SHOT_RADIUS) === Infinity;
       if (visible) {
@@ -340,7 +355,7 @@ export class Battlefield {
       let impact = wall;
       let target = null;
       for (const other of this.players.values()) {
-        if (other.id === shot.owner || !other.alive) continue;
+        if (other.id === shot.owner || !other.alive || (p.bot && other.arrivalGraceUntil > this.time)) continue;
         const hit = firstCircle(shot.x, shot.y, x, y, other.x, other.y, TANK_RADIUS + SHOT_RADIUS);
         if (hit < impact) { impact = hit; target = other; }
       }
@@ -351,6 +366,7 @@ export class Battlefield {
           this.event('hit', shot.x + (x - shot.x) * impact, shot.y + (y - shot.y) * impact, p, target, shot.a);
           if (target.hp === 0) {
             target.alive = false;
+            target.arrivalGraceUntil = 0;
             target.respawnAt = this.time + this.config.respawnMs;
             target.deaths++;
             target.vx = target.vy = 0;
@@ -386,7 +402,6 @@ export class Battlefield {
       const fresh = this.time - p.inputAt < STALE_INPUT_MS;
       const input = p.bot ? this.botInput(p) : fresh ? p.input : null;
       if (input) {
-        if (p.arrivalGraceUntil && (input.mx || input.my || input.fire)) this.endArrivalGrace(p);
         this.move(p, input);
         if (input.fire) this.fire(p);
       } else {
