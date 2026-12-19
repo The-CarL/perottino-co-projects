@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { devices } from 'playwright-core';
 import { angleDistance, distance, elapsed, humanSafeError, launch, observePage, parseTarget, reportFor, requireCheck, summarizeTrace, until, verifyRevision } from './support.mjs';
 import { inspectSpawnView, observeRenderedCamera } from './spawn-view.mjs';
+import { connect } from './socket.mjs';
 
 const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
@@ -51,6 +52,7 @@ async function join(client) {
     return current?.welcome && current.self() && current;
   }, 25_000);
   const wireReadyMs = milestones.wireReadyMs = elapsed(start);
+  client.onFirstState?.();
   await until('connection UI ready after welcome and state', async () => {
     const status = await connection.getAttribute('data-state', { timeout: 2_000 }).catch(() => null);
     // Bound evidence to the app's fixed status tokens, not arbitrary page data.
@@ -250,16 +252,40 @@ async function reconnectFixture(desktop, mobile) {
   return { reconnectMs: elapsed(startedAt), freshSocket: true, unchangedPeerSawRejoin: true, trigger: 'Playwright loopback disconnect, not infrastructure failure' };
 }
 
+async function checkInitialRenderedView(report, viewer, peer) {
+  const wireJoinGapMs = Math.abs(viewer.trace.firstOwnStateServerMs - peer.trace.firstOwnStateServerMs);
+  report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
+  report.evidence.initialRenderedViews ??= {};
+  const result = await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
+    requireCheck(wireJoinGapMs < 60_000, 'Both clients did not arrive within the initial pairing window; inconclusive view sample');
+    const seen = await inspectSpawnView(viewer, peer);
+    report.evidence.initialRenderedViews[viewer.kind] = seen;
+    requireCheck(seen.renderObserved && seen.modelMatch && seen.renderAgeMs < 3_000,
+      'No fresh rendered camera and unique peer model sample');
+    requireCheck(seen.unobstructedRays > 0,
+      'The peer hull was outside the visible field, occluded, or under a foreground HUD');
+    return seen;
+  }).catch(() => null);
+  if (values['guest-screenshots']) {
+    await report.check(`${viewer.kind} pre-input loopback view capture`, async () => {
+      const filename = `${viewer.kind}-first-view.png`;
+      await viewer.page.screenshot({ path: `${report.dir}/${filename}`, timeout: 35_000 });
+      return { filename, mode: 'loopback only' };
+    }).catch(() => {});
+  }
+  return Boolean(result);
+}
+
 async function run() {
   const target = parseTarget(values);
   requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
-  requireCheck(!values['spawn-view'] || (values.local && values.profile === 'both'), 'The instrumented render witness requires both profiles on a dedicated loopback arena');
+  requireCheck(!values['spawn-view'] || values.local, 'The instrumented render witness requires a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
   requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
   const report = await reportFor(target, 'browser', values.evidence);
   report.evidence.profile = values.profile;
   report.evidence.navigation = {};
-  let browser;
+  let browser, protocolPeer;
   try {
     report.evidence.release = await report.check('target revision', () => verifyRevision(target));
     browser = await launch(target);
@@ -276,6 +302,9 @@ async function run() {
       const page = await context.newPage();
       const milestones = report.evidence.navigation[kind] = {};
       const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
+      if (values['spawn-view'] && values.profile !== 'both') client.onFirstState = () => {
+        protocolPeer = connect(target.origin);
+      };
       if (values['disconnect-fixture'] && kind === 'desktop') await page.routeWebSocket('**/play', (route) => {
         client.routedSockets.push(route);
         route.connectToServer();
@@ -294,27 +323,8 @@ async function run() {
       const since = performance.now();
       await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
       if (values['spawn-view']) {
-        const wireJoinGapMs = Math.abs(desktop.trace.firstOwnStateServerMs - touch.trace.firstOwnStateServerMs);
-        report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
-        report.evidence.initialRenderedViews = {};
         for (const [viewer, peer] of [[desktop, touch], [touch, desktop]]) {
-          await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
-            requireCheck(wireJoinGapMs < 60_000, 'Both clients did not arrive within the initial pairing window; inconclusive view sample');
-            const seen = await inspectSpawnView(viewer, peer);
-            report.evidence.initialRenderedViews[viewer.kind] = seen;
-            requireCheck(seen.renderObserved && seen.modelMatch && seen.renderAgeMs < 3_000,
-              'No fresh rendered camera and unique peer model sample');
-            requireCheck(seen.unobstructedRays > 0,
-              'The peer hull was outside the visible field, occluded, or under a foreground HUD');
-            return seen;
-          }).catch(() => { failed = true; });
-          if (values['guest-screenshots']) {
-            await report.check(`${viewer.kind} pre-input loopback view capture`, async () => {
-              const filename = `${viewer.kind}-first-view.png`;
-              await viewer.page.screenshot({ path: `${report.dir}/${filename}`, timeout: 35_000 });
-              return { filename, mode: 'loopback only' };
-            }).catch(() => {});
-          }
+          if (!await checkInitialRenderedView(report, viewer, peer)) failed = true;
         }
       }
       await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
@@ -329,6 +339,21 @@ async function run() {
       }).catch(() => { failed = true; });
     } else {
       report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
+      const viewer = desktop ?? touch;
+      if (protocolPeer && viewer?.trace) {
+        report.evidence.spawnPeerKind = 'independent ordinary loopback WebSocket, not a second browser';
+        const paired = await report.check('browser and ordinary WebSocket peer share authoritative world', async () => {
+          await until('ordinary socket peer is live', () => protocolPeer.self?.alive, 7_000);
+          return sharedWorld(viewer, protocolPeer);
+        }).catch(() => null);
+        if (!paired) failed = true;
+        else {
+          if (!await checkInitialRenderedView(report, viewer, protocolPeer)) failed = true;
+          await report.check(`${viewer.kind} browser input confirmed by ordinary WebSocket peer`, () => viewer === desktop
+            ? desktopMoveAndFire(viewer, protocolPeer)
+            : touchMoveAndFire(viewer, protocolPeer)).catch(() => { failed = true; });
+        }
+      }
     }
     if (desktop?.trace) {
       await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });
@@ -351,6 +376,7 @@ async function run() {
     process.stderr.write(`${humanSafeError(error)}\n`);
     process.exitCode = 1;
   } finally {
+    protocolPeer?.close();
     try { await report.finish(); } finally { await browser?.close(); }
   }
 }
