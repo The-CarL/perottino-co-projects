@@ -28,8 +28,38 @@ export function createDynamoStore(table, options = {}) {
         return true;
       } catch (err) { if (conditional(err)) return false; throw err; }
     },
-    async bumpEpoch(pk) {
-      await query(UpdateCommand, { Key: { pk }, UpdateExpression: 'ADD #n :one', ExpressionAttributeNames: { '#n': 'epoch' }, ExpressionAttributeValues: { ':one': 1 } });
+    async beginRecovery(pk, attemptId, now) {
+      try {
+        const { Attributes: old } = await query(UpdateCommand, { Key: { pk },
+          UpdateExpression: 'SET recoveryId=:id, recoveryUntil=:until', ConditionExpression: 'attribute_not_exists(recoveryId) OR recoveryUntil < :now',
+          ExpressionAttributeValues: { ':id': attemptId, ':now': now, ':until': now + 30 }, ReturnValues: 'ALL_OLD' });
+        return { inherited: !!old?.recoveryId };
+      } catch (err) { if (conditional(err)) return null; throw err; }
+    },
+    async endRecovery(pk, attemptId, changed) {
+      if (!changed) {
+        try {
+          await query(DeleteCommand, { Key: { pk }, ConditionExpression: 'recoveryId = :id AND attribute_not_exists(#epoch)',
+            ExpressionAttributeNames: { '#epoch': 'epoch' }, ExpressionAttributeValues: { ':id': attemptId } });
+          return true;
+        } catch (err) { if (!conditional(err)) throw err; }
+      }
+      const inputs = changed ? {
+        UpdateExpression: 'SET completedRecoveryId=:id REMOVE recoveryId, recoveryUntil ADD #epoch :one',
+        ExpressionAttributeNames: { '#epoch': 'epoch' },
+        ExpressionAttributeValues: { ':id': attemptId, ':one': 1 },
+      } : {
+        UpdateExpression: 'REMOVE recoveryId, recoveryUntil',
+        ExpressionAttributeValues: { ':id': attemptId },
+      };
+      try {
+        await query(UpdateCommand, { Key: { pk }, ConditionExpression: 'recoveryId = :id', ...inputs });
+        return true;
+      } catch (err) {
+        if (!conditional(err)) throw err;
+        const current = await get(pk);
+        return changed ? current?.completedRecoveryId === attemptId : !current?.recoveryId;
+      }
     },
     async setProfile(pk, { name, skin, preferences }) {
       return (await query(UpdateCommand, { Key: { pk }, UpdateExpression: 'SET #name=:name, skin=:skin, preferences=:preferences',
@@ -62,7 +92,8 @@ export function createDynamoStore(table, options = {}) {
 export function createCognito({ pool, clientId, secretArn }) {
   const region = pool.split('_')[0];
   const options = { region, maxAttempts: 2, requestHandler: { requestTimeout: 4000 } };
-  const cognito = new CognitoIdentityProviderClient(options);
+  // Never replay a consumed confirmation/recovery code after an ambiguous provider timeout.
+  const cognito = new CognitoIdentityProviderClient({ ...options, maxAttempts: 1 });
   const secrets = new SecretsManagerClient(options);
   const verify = CognitoJwtVerifier.create({ userPoolId: pool, tokenUse: 'id', clientId });
   let pendingSecret;

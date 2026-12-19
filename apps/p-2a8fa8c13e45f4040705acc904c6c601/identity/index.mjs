@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isIP } from 'node:net';
 import { ranges, validateConfig } from '../config.mjs';
 import { createCognito, createDynamoStore } from './aws.mjs';
@@ -151,6 +152,11 @@ function providerError(err, action) {
   if (['InvalidPasswordException', 'PasswordHistoryPolicyViolationException'].includes(err.name)) error(400, 'This password could not be used. Choose a different one.');
   throw err;
 }
+const recoveryRejections = new Set([
+  'CodeMismatchException', 'ExpiredCodeException', 'InvalidPasswordException',
+  'PasswordHistoryPolicyViolationException', 'UserNotFoundException', 'InvalidParameterException',
+  'NotAuthorizedException', 'TooManyRequestsException', 'TooManyFailedAttemptsException', 'LimitExceededException',
+]);
 function safeStatus(callback) {
   const aggregate = {};
   // Only numbers/booleans and release metadata, never player or request objects.
@@ -162,7 +168,7 @@ function safeStatus(callback) {
 }
 
 /** Internal dependency-bound construction, shared by production adapter and isolated test fixtures. */
-export async function createIdentityWithAdapters({ origin, defaults, status = () => ({}), store, provider, adminSub, trustAlb = false, ownerEmailHash = OWNER_EMAIL_SHA, now = Date.now, refreshMs = 10_000 }) {
+export async function createIdentityWithAdapters({ origin, defaults, status = () => ({}), beforeLogout, store, provider, adminSub, trustAlb = false, ownerEmailHash = OWNER_EMAIL_SHA, now = Date.now, refreshMs = 10_000 }) {
   const enabled = Boolean(store && provider);
   let live = Object.freeze({ ...defaults });
   let revision = 0, updatedAt = null;
@@ -196,8 +202,9 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     const session = await store.get(sessionRow(token));
     if (!session || !idPattern.test(session.id ?? '') || !hmacPattern.test(session.emailKey ?? '') || !Number.isSafeInteger(session.ttl) || session.ttl <= timestamp()) return null;
     const [epoch, profile] = await Promise.all([store.get(epochRow(session.emailKey)), store.get(userRow(session.id))]);
-    if (!profile || (epoch?.epoch ?? 0) !== session.epoch) return null;
-    return present(session.id, session, profile, adminSub);
+    if (!profile || epoch?.recoveryId || (epoch?.epoch ?? 0) !== session.epoch) return null;
+    const account = present(session.id, session, profile, adminSub);
+    return Object.defineProperty(account, 'sessionKey', { value: sha(token), enumerable: false });
   }
   async function onStats(id, delta) {
     if (!enabled || !idPattern.test(id ?? '') || !object(delta)) return;
@@ -214,6 +221,49 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     if (admin && !account.admin) error(403, 'This account is not authorized for live operations.');
     return account;
   }
+  async function revokeCurrentSession(req, token) {
+    if (beforeLogout) {
+      const clock = new AbortController();
+      try {
+        const session = await sessionFor(req);
+        if (session) await Promise.race([
+          beforeLogout({ id: session.id, sessionKey: session.sessionKey }),
+          delay(2500, undefined, { signal: clock.signal }).then(() => { throw Error('Drain deadline'); }),
+        ]);
+      } catch { console.warn('[identity] game drain did not complete before revocation'); }
+      finally { clock.abort(); }
+    }
+    // Even if the game drain fails, never leave a cookie usable after a reported sign-out.
+    await store.remove(sessionRow(token));
+  }
+  async function finishRecovery(key, attemptId, changed) {
+    for (let round = 0; round < 3; round++) {
+      try { if (await store.endRecovery(key, attemptId, changed)) return true; } catch { /* Retry boundedly; the persisted gate remains closed. */ }
+      if (round < 2) await delay(100 * (round + 1));
+    }
+    console.error('[identity:critical] recovery pending; session access remains blocked until verified recovery completes');
+    return false;
+  }
+  async function resetPassword(email, data) {
+    const code = codeValue(data.code), password = passwordValue(data.password, true);
+    const key = epochRow(await provider.emailKey(email));
+    const attemptId = randomUUID();
+    const recovery = await store.beginRecovery(key, attemptId, timestamp());
+    if (!recovery) error(409, 'A recovery attempt is already in progress. Wait a moment and retry.');
+    let failure;
+    try { await provider.reset(email, code, password); } catch (err) { failure = err; }
+    if (failure) {
+      // Only a definitive rejection can unlock a fresh guard. A prior unresolved attempt, timeout or 5xx
+      // may already have changed the provider password and must never restore old session access.
+      if (recoveryRejections.has(failure.name)) {
+        if (!recovery.inherited) await finishRecovery(key, attemptId, false);
+        throw failure;
+      }
+      console.error('[identity:critical] provider recovery outcome unknown; session access remains blocked');
+      error(503, 'Recovery could not be completed. Request a new code before trying again.');
+    }
+    if (!await finishRecovery(key, attemptId, true)) error(503, 'Your password changed, but recovery could not finish. Request a new code before trying again.');
+  }
   async function providerAction(action, email, data, res, req) {
     if (action === 'signup') {
       const name = nameValue(data.name), password = passwordValue(data.password, true);
@@ -222,19 +272,19 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
     } else if (action === 'confirm') await provider.confirm(email, codeValue(data.code));
     else if (action === 'resend') await provider.resend(email);
     else if (action === 'forgot') await provider.forgot(email);
-    else if (action === 'reset') {
-      const code = codeValue(data.code), password = passwordValue(data.password, true);
-      const key = await provider.emailKey(email);
-      await provider.reset(email, code, password);
-      await store.bumpEpoch(epochRow(key));
-    } else if (action === 'login') {
+    else if (action === 'reset') await resetPassword(email, data);
+    else if (action === 'login') {
       const password = passwordValue(data.password);
       const emailKey = await provider.emailKey(email);
-      const epoch = (await store.get(epochRow(emailKey)))?.epoch ?? 0;
+      const recovery = await store.get(epochRow(emailKey));
+      const epoch = recovery?.epoch ?? 0;
       const verified = await provider.login(email, password);
       if (!verified?.verified || !idPattern.test(verified.id ?? '') || verified.email !== email) error(401, 'Could not sign in. Check your credentials and confirm your email.');
+      if (recovery?.recoveryId) error(409, 'Sign-in is paused for this account. Request a new recovery code to finish.');
       const ownerVerified = sha(verified.email) === ownerEmailHash;
       const id = verified.id;
+      const latest = await store.get(epochRow(emailKey));
+      if (latest?.recoveryId || (latest?.epoch ?? 0) !== epoch) error(409, 'The account changed during sign-in. Try again.');
       let profile = await store.get(userRow(id));
       if (!profile) {
         const initial = baseProfile(id);
@@ -242,7 +292,7 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
         if (!profile) throw Error('Profile not found after create');
       }
       const old = sessionToken(req);
-      if (old) await store.remove(sessionRow(old));
+      if (old) await revokeCurrentSession(req, old);
       const token = randomBytes(32).toString('base64url');
       const duration = id === adminSub && ownerVerified ? 3600 : 28_800;
       const session = { id, ownerVerified, emailKey, epoch, ttl: timestamp() + duration };
@@ -281,7 +331,7 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       guardExact(data, spec.fields);
       if (action === 'logout') {
         const token = sessionToken(req);
-        if (token) await store.remove(sessionRow(token));
+        if (token) await revokeCurrentSession(req, token);
         res.setHeader('Set-Cookie', sessionCookie('', 0));
         json(res, 200, { ok: true });
       } else if (action === 'profile') {
@@ -314,13 +364,13 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
   return { handle, sessionFor, onStats, config: () => live, close() { stopped = true; clearTimeout(timer); } };
 }
 
-export async function createIdentity({ origin, defaults, status }) {
+export async function createIdentity({ origin, defaults, status, beforeLogout }) {
   const e = process.env;
   const [pool, clientId, secretArn, table] = [e.IRON_IDENTITY_POOL_ID, e.IRON_IDENTITY_CLIENT_ID, e.IRON_IDENTITY_CLIENT_SECRET_ARN, e.IRON_IDENTITY_TABLE];
   const configured = [pool, clientId, secretArn, table];
-  if (configured.every((v) => !v)) return createIdentityWithAdapters({ origin, defaults, status });
+  if (configured.every((v) => !v) && e.NODE_ENV !== 'production') return createIdentityWithAdapters({ origin, defaults, status });
   if (!configured.every(Boolean)) throw Error('Incomplete IRON_IDENTITY configuration');
   if (e.IRON_IDENTITY_ADMIN_SUB && !idPattern.test(e.IRON_IDENTITY_ADMIN_SUB)) throw Error('Invalid IRON_IDENTITY_ADMIN_SUB');
-  return createIdentityWithAdapters({ origin, defaults, status, adminSub: e.IRON_IDENTITY_ADMIN_SUB, trustAlb: e.IRON_IDENTITY_TRUST_ALB === '1',
+  return createIdentityWithAdapters({ origin, defaults, status, beforeLogout, adminSub: e.IRON_IDENTITY_ADMIN_SUB, trustAlb: e.IRON_IDENTITY_TRUST_ALB === '1',
     store: createDynamoStore(table, { region: pool.split('_')[0] }), provider: createCognito({ pool, clientId, secretArn }) });
 }
