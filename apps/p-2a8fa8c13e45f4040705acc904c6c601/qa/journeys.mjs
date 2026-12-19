@@ -63,7 +63,7 @@ async function join(client) {
     return status === 'ready' && current?.welcome && current.self() && current;
   }, 40_000);
   const readyMs = milestones.readyMs = elapsed(start);
-  milestones.retainedFirstSocketAtReady = trace === firstTrace;
+  milestones.retainedFirstSocketAtReady = trace === firstTrace && trace === observer.sockets[0];
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
   const viewport = milestones.viewport = await page.evaluate(() => {
