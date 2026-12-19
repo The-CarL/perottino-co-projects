@@ -270,19 +270,21 @@ function gun(g, p, cyan, variant) {
   return reach;
 }
 
+const SKINS = {
+  carbon: {deck:0x353c42,edge:0x77838a,paint:0x475059,bright:0x8c9ca8,dark:0x292e33,ink:0xc1cbd1},
+  cobalt: {deck:0x394b67,edge:0x6583a5,paint:0x3a62a3,bright:0x7aa4db,dark:0x304267,ink:0xb1c9ee},
+  ember: {deck:0x68544c,edge:0x9d7562,paint:0xae462a,bright:0xe18053,dark:0x723c32,ink:0xf7c687},
+};
 const cache = new Map();
-function build(team, variant) {
-  const cyan = team === 'cyan', p = FACTIONS[team];
+function build(team, variant, skin) {
+  const cyan = team === 'cyan', p = {...FACTIONS[team],...SKINS[skin]};
   const base = new Batch(), baseGlow = new Batch(), head = new Batch();
   const headGlow = new Batch(), barrel = new Batch();
   hull(base,baseGlow,p,cyan);
   turretArmor(head,headGlow,p,cyan,variant);
   const reach = gun(barrel,p,cyan,variant);
-  const armor = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.75, metalness:.24});
-  const optics = new THREE.MeshStandardMaterial({
-    color:new THREE.Color(p.light).multiplyScalar(.18),
-    emissive:p.light, emissiveIntensity:1.24, roughness:.39,
-  });
+  const armor = new THREE.MeshLambertMaterial({vertexColors:true});
+  const optics = new THREE.MeshBasicMaterial({color:p.light,toneMapped:false});
   return {
     refs:0, reach, armor, optics,
     geometry:[base,baseGlow,head,headGlow,barrel].map(batch => batch.geometry()),
@@ -297,13 +299,14 @@ function build(team, variant) {
  * getObjectByName('muzzle') on barrel returns an Object3D at the bore opening.
  * dispose() detaches the tank and releases shared GPU assets when last in use.
  */
-export function createTank({team = 'amber', variant = 'standard'} = {}) {
+export function createTank({team = 'amber', variant = 'standard', skin = 'desert'} = {}) {
   team = team === 'cyan' ? 'cyan' : 'amber';
   variant = variant === 'scout' || variant === 'heavy' ? variant : 'standard';
-  const key = `${team}/${variant}`;
+  skin=Object.hasOwn(SKINS,skin)?skin:'desert';
+  const key = `${team}/${variant}/${skin}`;
   let kit = cache.get(key);
   if (!kit) {
-    kit = build(team,variant);
+    kit = build(team,variant,skin);
     cache.set(key,kit);
   }
   kit.refs++;

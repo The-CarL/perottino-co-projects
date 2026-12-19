@@ -17,7 +17,8 @@ let wantsSound=getStored('iron-sound','on')!=='off', accountReduced=false;
 let stage, controls, fx, id=null, map=null, ws=null, joined=false, welcomed=false, latest=null, reception=0;
 let retries=0, retryTimer=0, openTimer=0, closeMode='', seq=0, stateName='standby', tank=null, input=null;
 let lastFrame=0, lastInbound=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
-let cfg={}, vibration=0, worldLost=false, motionReduced=false;
+let lastSent=-Infinity;
+let cfg={}, vibration=0, worldLost=false, motionReduced=false, controlsTimer=0;
 const tanks=new Map(), shots=new Map(), eventIds=new Set(), events=[], preview=[];
 const hpBar=$('health-bar').firstElementChild, weapon=$('weapon');
 const shipColor=local=>local?0x82e0ca:0xebad6b;
@@ -25,7 +26,6 @@ const labelColor=local=>local?'#c8f6e9':'#ffe3bb';
 const normalize=(x,a,b)=>Math.max(a,Math.min(b,x));
 const blendAngle=(a,b,k)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*k;
 const skinVariant=s=>s==='carbon'?'heavy':s==='cobalt'?'scout':s==='ember'?'heavy':'standard';
-const paintTint={carbon:0x444d5b,cobalt:0x526bb8,ember:0xc36b3c,desert:0xa49877};
 const setText=(el,t)=>{const str=String(t);if(el.textContent!==str)el.textContent=str;};
 
 function setSound(next) {
@@ -51,7 +51,7 @@ function updateMotion(){motionReduced=motion.matches||accountReduced;document.bo
 motion.addEventListener('change',updateMotion);
 document.addEventListener('iron:account',e=>{
   const prefs=e.detail?.account?.preferences;accountReduced=!!prefs?.reducedMotion;updateMotion();
-  if(typeof prefs?.sound==='boolean') setSound(prefs.sound);
+  setSound(typeof prefs?.sound==='boolean'?prefs.sound:getStored('iron-sound','on')!=='off');
 });
 $('help-button').addEventListener('click',()=>{controls?.clear();help.showModal();});
 $('account-button').addEventListener('click',()=>controls?.clear());
@@ -73,8 +73,7 @@ try {
   controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
   stage.canvas.tabIndex=-1;updateMotion();
   stage.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();worldLost=true;clearInput();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');if(joined)field('Graphics interrupted','Waiting for your browser to restore WebGL.');});
-  stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate?.();if(joined && tank?.alive){field();controls.setEnabled(true);status('ready','LINK LIVE');}else if(!joined)status('standby','STANDBY');});
-  makePreview();
+  stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate?.();if(joined&&welcomed&&latest&&ws?.readyState===WebSocket.OPEN){field();controls.setEnabled(!!tank?.alive);status('ready','LINK LIVE');}else if(!joined)status('offline','ARENA UNAVAILABLE');});
 } catch(e) {
   console.warn('Iron Meridian could not initialize its 3D renderer.',e?.name);
   stage=null;
@@ -100,6 +99,17 @@ function removePreview(){for(const t of preview){t.dispose();stage.scene.remove(
 const ringGeo=new THREE.RingGeometry(1.47,1.53,36), shotGeo=new THREE.CylinderGeometry(.08,.17,1.45,6), shotGlowGeo=new THREE.SphereGeometry(.15,7,5);
 const ringMats=[false,true].map(local=>new THREE.MeshBasicMaterial({color:shipColor(local),side:THREE.DoubleSide,transparent:true,opacity:local?.9:.64}));
 const shieldMat=new THREE.MeshBasicMaterial({color:0x83eac8,side:THREE.DoubleSide,transparent:true,opacity:.50});
+const shadowGeo=new THREE.PlaneGeometry(3.9,4.5);
+const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=64;
+const shadowCtx=shadowCanvas.getContext('2d');
+const shadowGradient=shadowCtx.createRadialGradient(32,32,7,32,32,31);
+shadowGradient.addColorStop(0,'#2b271fa6');shadowGradient.addColorStop(.45,'#30271e73');shadowGradient.addColorStop(1,'#2b271f00');
+shadowCtx.fillStyle=shadowGradient;shadowCtx.fillRect(0,0,64,64);
+const shadowTex=new THREE.CanvasTexture(shadowCanvas);shadowTex.colorSpace=THREE.SRGBColorSpace;
+const shadowMat=new THREE.MeshBasicMaterial({map:shadowTex,transparent:true,depthWrite:false,opacity:.8});
+function contactShadow() {
+  const mesh=new THREE.Mesh(shadowGeo,shadowMat);mesh.rotation.x=-Math.PI*.5;mesh.position.set(.23,.015,.34);return mesh;
+}
 const shotMats=[false,true].map(local=>new THREE.MeshBasicMaterial({color:local?0xffedb6:0xffab69,toneMapped:false}));
 function createMarker(local) {
   const x=document.createElement('canvas');x.width=240;x.height=64;
@@ -125,22 +135,17 @@ function clearWorld(){
 }
 function addTank(p){
   const local=p.id===id;
-  const t=createTank({team:local?'cyan':'amber',variant:skinVariant(p.skin)});
+  const t=createTank({team:local?'cyan':'amber',variant:skinVariant(p.skin),skin:p.skin});
   t.root.scale.setScalar(.97);
-  // User cosmetics tint selected visible armor, not the cyan/amber friend-or-foe marks.
-  if (p.skin && p.skin!=='desert' && paintTint[p.skin]) {
-    const swatch=new THREE.Mesh(new THREE.BoxGeometry(.48,.035,.32),new THREE.MeshStandardMaterial({color:paintTint[p.skin],roughness:.48,metalness:.21}));
-    swatch.position.set(0,.93,-.31);t.root.add(swatch);t.swatch=swatch;
-  }
   const marker=createMarker(local);
-  const pivot=new THREE.Group();pivot.add(t.root,marker.sprite);
+  const pivot=new THREE.Group();pivot.add(contactShadow(),t.root,marker.sprite);
   const ring=new THREE.Mesh(ringGeo,ringMats[Number(local)]);ring.rotation.x=-Math.PI*.5;ring.position.y=.032;pivot.add(ring);
   const shield=new THREE.Mesh(ringGeo,shieldMat);shield.rotation.x=-Math.PI*.5;shield.position.y=.06;shield.scale.setScalar(1.2);pivot.add(shield);
   stage.scene.add(pivot);
   const model={...t,pivot,marker,ring,shield,p,x:p.x,y:p.y,a:p.a,aim:p.aim,alive:p.alive,local,lastDust:0,kick:0,barrelZ:t.barrel?.position.z ?? 0};
   tanks.set(p.id,model);return model;
 }
-function destroyTank(t,key){t.marker.dispose();if(t.swatch){t.swatch.geometry.dispose();t.swatch.material.dispose();}t.dispose();stage?.scene.remove(t.pivot);tanks.delete(key);}
+function destroyTank(t,key){t.marker.dispose();t.dispose();stage?.scene.remove(t.pivot);tanks.delete(key);}
 function trackState(frame,now) {
   // Snapshots are complete; interpolate only display objects, never gameplay state.
   const present=new Set();
@@ -219,7 +224,7 @@ deploy.addEventListener('click',begin);
 $('field-action').addEventListener('click',()=>{clearTimeout(retryTimer);retryTimer=0;if(!ws&&joined)connect();});
 function connect(){
   if(!joined||ws)return;
-  clearTimeout(retryTimer);retryTimer=0;welcomed=false;seq=0;lastInbound=performance.now();
+  clearTimeout(retryTimer);retryTimer=0;welcomed=false;seq=0;lastSent=-Infinity;lastInbound=performance.now();
   status(retries?'reconnecting':'connecting',retries?'RECONNECTING':'CONNECTING');
   if(!brief.hidden)setText(note,'Establishing arena link');
   else field('Reconnecting','Re-establishing your arena link…');
@@ -244,7 +249,7 @@ function connect(){
         clearTimeout(openTimer);retries=0;status('ready','LINK LIVE');brief.hidden=true;$('lobby-coords').parentElement.hidden=true;
         removePreview();hud.hidden=false;$('touch-controls').hidden=false;arena.classList.add('is-live');field();
         controls.setEnabled(!!tank?.alive);
-        if(!enteredAt){enteredAt=now;audio.cue('ready',.79);}
+        if(!enteredAt){enteredAt=now;controlsTimer=now+9000;audio.cue('ready',.79);}
         if(!document.querySelector('dialog[open], [aria-modal="true"]'))stage.canvas.focus({preventScroll:true});
       }
     }
@@ -276,16 +281,20 @@ window.addEventListener('identitychange',()=>{
 window.addEventListener('pagehide',()=>{joined=false;clearInput();clearTimeout(retryTimer);clearTimeout(openTimer);ws?.close();});
 window.addEventListener('pageshow',e=>{if(e.persisted&&enteredAt&&!joined){joined=true;if(!ws)connect();}});
 window.addEventListener('online',()=>{if(joined&&!ws){clearTimeout(retryTimer);retryTimer=0;connect();}});
-window.addEventListener('blur',clearInput);
-document.addEventListener('visibilitychange',()=>{clearInput();if(!document.hidden&&wantsSound&&joined)void audio.unlock();});
-setInterval(()=>{
+window.addEventListener('blur',()=>{clearInput();transmit(true);});
+document.addEventListener('visibilitychange',()=>{clearInput();if(document.hidden)transmit(true);else if(wantsSound&&joined)void audio.unlock();});
+function transmit(neutral=false) {
   if(!ws||ws.readyState!==WebSocket.OPEN||!joined)return;
-  if(performance.now()-lastInbound>7900){ws.close();return;}
-  if(!welcomed||stateName!=='ready'||ws.bufferedAmount>16384)return;
-  const sampled=input || {mx:0,my:0,aim:defined(tank?.aim,0),fire:false};
-  const next=document.hidden||worldLost||!tank?.alive ? {mx:0,my:0,aim:sampled.aim,fire:false} : sampled;
-  ws.send(JSON.stringify({type:'input',seq:++seq,...next}));
-},50);
+  const now=performance.now();
+  if(now-lastInbound>7900){ws.close();return;}
+  if(!welcomed||ws.bufferedAmount>16384||now-lastSent<34)return;
+  const isActive=stateName==='ready'&&!document.hidden&&!worldLost&&tank?.alive&&!neutral;
+  const local=tanks.get(id);
+  const visualTank=local?{x:local.x,y:local.y,aim:local.aim,alive:local.alive}:tank;
+  const next=isActive?controls.sample(visualTank):{mx:0,my:0,aim:defined(tank?.aim,0),fire:false};
+  ws.send(JSON.stringify({type:'input',seq:++seq,...next}));lastSent=now;
+}
+setInterval(transmit,50);
 
 function scan(now){
   if(!mc||!map||!latest||now-lastScout<105)return;
@@ -352,7 +361,16 @@ function animate(now){
   if(stateName==='ready')input=controls.sample(visualTank,dt);
   vibration*=Math.exp(-dt*18);
   if(latest){updateScene(now,dt);renderHUD(now);}
-  const level=input?Math.hypot(input.mx,input.my):0;audio.motor(document.hidden?0:level);
-  stage.draw(dt,visualTank,!enteredAt,motionReduced?0:vibration);;
+  const level=input?Math.hypot(input.mx,input.my):0;
+  if(input?.fire||level>.1)controlsTimer=0;
+  $('field-controls-hint').hidden=!(controlsTimer>now&&tank?.alive&&stateName==='ready');
+  audio.motor(document.hidden?0:level);
+  if(enteredAt||preview.length)stage.draw(dt,visualTank,!enteredAt,motionReduced?0:vibration);;
 }
-if(stage){begin();requestAnimationFrame(animate);}
+if(stage){
+  begin();
+  // On slow/unavailable links the scenic preview can load while retries run;
+  // the typical fast path renders the authoritative field directly.
+  setTimeout(()=>{if(!enteredAt&&!welcomed&&!worldLost){makePreview();stage.invalidate();}},960);
+  requestAnimationFrame(animate);
+}

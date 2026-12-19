@@ -42,7 +42,7 @@ export function createControls({canvas, arena, reticle, moveStick, aimStick, scr
   window.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch')pressing=false;});
   canvas.addEventListener('contextmenu',e=>e.preventDefault());
   window.addEventListener('keydown',e=>{
-    if (!canControl() || !watched.has(e.code) || e.altKey || e.ctrlKey || e.metaKey || e.target?.closest?.('input,textarea,select,button,[contenteditable]'))return;
+    if (!canControl() || !watched.has(e.code) || e.altKey || e.ctrlKey || e.metaKey || (e.target?.closest?.('input,textarea,select,[contenteditable]') || (e.code==='Space' && e.target?.closest?.('button,a[href]'))) )return;
     keys.add(e.code);e.preventDefault();
   });
   window.addEventListener('keyup',e=>keys.delete(e.code));
