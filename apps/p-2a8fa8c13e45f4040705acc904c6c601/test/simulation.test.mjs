@@ -283,6 +283,52 @@ test('delayed first arrivals fall back to ordinary clearance when the lone tank 
   assert.equal(late.alive, true);
 });
 
+test('quiet entry grace covers an idle second-device delay but ends before moving, firing, or PvP', () => {
+  for (const action of [{ mx: 1 }, { fire: true }, null]) {
+    const world = worldAt(empty, { botCount: 2 });
+    const a = world.add('first');
+    assert.ok(a.arrivalGraceUntil > 8000);
+    step(world, 3 * TICK_RATE);
+    assert.equal(a.hp, world.config.maxHp);
+    assert.ok([...world.players.values()].filter((p) => p.bot).every((p) => p.target !== a.id));
+    if (action) {
+      world.input(a.id, parseInput(frame(1, action)));
+      world.step();
+    } else {
+      const b = world.add('second');
+      assert.ok(b.shieldUntil - world.time <= 1100 + 1e-7);
+      assert.equal(b.arrivalGraceUntil, 0);
+    }
+    assert.equal(a.arrivalGraceUntil, 0);
+    assert.ok(a.shieldUntil <= world.time);
+  }
+  const timeLimit = worldAt(empty, { botCount: 2 });
+  const idle = timeLimit.add('idle');
+  step(timeLimit, 12 * TICK_RATE + 1);
+  assert.ok(idle.shieldUntil <= timeLimit.time);
+});
+
+test('an idle first player can still meet a second device eight seconds later in an active stock world', () => {
+  for (let seed = 1; seed <= 12; seed++) {
+    let state = seed;
+    const random = () => ((state = Math.imul(state, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+    const world = new Battlefield({ config: { botCount: 8 }, random });
+    step(world, 15 * TICK_RATE);
+    const a = world.add('desktop');
+    const { x, y } = a;
+    step(world, 8 * TICK_RATE);
+    assert.equal(a.x, x);
+    assert.equal(a.y, y);
+    assert.ok(a.alive);
+    const b = world.add('portrait');
+    assert.equal(b.arrivalPaired, true, `No delayed rendezvous for seed ${seed}`);
+    assert.equal(firstWall(a.x, a.y, b.x, b.y, world.map), Infinity);
+    assert.ok(Math.abs(a.x - b.x) <= 6);
+    assert.ok(Math.hypot(a.x - b.x, a.y - b.y) <= 12 + 1e-7);
+    assert.equal(a.arrivalGraceUntil, 0);
+  }
+});
+
 test('real WebSockets share one room, receive per-connection acknowledgements, and see live config', async (t) => {
   let config = { botCount: 2 };
   const { join, game } = await fixture(t, { config: () => config });
