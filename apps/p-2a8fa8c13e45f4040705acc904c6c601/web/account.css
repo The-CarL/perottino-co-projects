@@ -1,0 +1,287 @@
+#account-root {
+  --im-acct-bg: var(--bg, #101418);
+  --im-acct-panel: var(--panel, #181d20);
+  --im-acct-ink: var(--ink, #f3eee4);
+  --im-acct-muted: var(--muted, #aeb0a8);
+  --im-acct-gold: var(--gold, #efb666);
+  --im-acct-cyan: var(--cyan, #87d4c8);
+  --im-acct-line: var(--line, #ffffff24);
+  --im-acct-control-line: #727775;
+  --im-acct-control-line: color-mix(in srgb, var(--im-acct-muted) 60%, var(--im-acct-bg));
+  --im-acct-display: var(--display, "Barlow Condensed", "Arial Narrow", system-ui, sans-serif);
+  --im-acct-mono: var(--mono, "IBM Plex Mono", ui-monospace, monospace);
+  --im-acct-pad: clamp(1rem, 4vw, 1.8rem);
+}
+
+#account-root .im-acct-dialog {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  inline-size: min(calc(100% - 2rem), 35rem);
+  max-inline-size: none;
+  max-block-size: calc(100% - 2rem);
+  max-block-size: calc(100dvh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--im-acct-line);
+  border-block-start: 3px solid var(--im-acct-gold);
+  border-radius: 3px;
+  background: var(--im-acct-panel);
+  color: var(--im-acct-ink);
+  color-scheme: dark;
+  box-shadow: 0 1.4rem 5rem #000b;
+  font: 400 1rem/1.5 system-ui, sans-serif;
+  letter-spacing: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+  scrollbar-color: var(--im-acct-muted) var(--im-acct-bg);
+}
+
+#account-root .im-acct-dialog[data-view="admin"] {
+  inline-size: min(calc(100% - 2rem), 57rem);
+}
+
+#account-root .im-acct-dialog:not([open]) { display: none; }
+
+#account-root .im-acct-dialog::backdrop {
+  background: #050709bd;
+  backdrop-filter: blur(4px);
+}
+
+#account-root .im-acct-dialog *,
+#account-root .im-acct-dialog *::before,
+#account-root .im-acct-dialog *::after { box-sizing: border-box; }
+
+#account-root .im-acct-header {
+  position: relative;
+  padding: 1.15rem max(4.65rem, var(--im-acct-pad)) 1.1rem var(--im-acct-pad);
+  border-block-end: 1px solid var(--im-acct-line);
+  background: linear-gradient(110deg, #efb66612, transparent 62%), var(--im-acct-bg);
+}
+
+#account-root .im-acct-kicker,
+#account-root .im-acct-footer,
+#account-root .im-acct-badge {
+  font-family: var(--im-acct-mono);
+  font-size: .68rem;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+#account-root .im-acct-kicker { color: var(--im-acct-gold); }
+
+#account-root .im-acct-dialog h2,
+#account-root .im-acct-dialog h3,
+#account-root .im-acct-dialog h4 {
+  color: var(--im-acct-ink);
+  margin: 0;
+  font-family: var(--im-acct-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  line-height: 1;
+  letter-spacing: .035em;
+}
+
+#account-root .im-acct-dialog h2 { font-size: clamp(1.6rem, 7vw, 2.6rem); margin-block-start: .35rem; }
+#account-root .im-acct-dialog h2:focus { outline: none; }
+#account-root .im-acct-dialog h3 { font-size: 1.3rem; }
+#account-root .im-acct-dialog h4 { font-size: 1rem; }
+
+#account-root .im-acct-dialog :is(button, input, select):focus-visible {
+  outline: 2px solid var(--im-acct-cyan);
+  outline-offset: 3px;
+}
+
+#account-root .im-acct-close,
+#account-root .im-acct-button {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  min-block-size: 2.75rem;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  margin: 0;
+  white-space: normal;
+}
+
+#account-root .im-acct-close {
+  position: absolute;
+  inset-block-start: 1rem;
+  inset-inline-end: var(--im-acct-pad);
+  display: grid;
+  place-items: center;
+  inline-size: 2.75rem;
+  padding: 0;
+  border-color: var(--im-acct-control-line);
+  color: var(--im-acct-muted);
+  font: 400 1.65rem/1 system-ui, sans-serif;
+}
+
+#account-root .im-acct-button {
+  padding: .6rem .85rem;
+  font: 650 .85rem/1.25 system-ui, sans-serif;
+  text-align: center;
+}
+
+#account-root .im-acct-primary {
+  background: var(--im-acct-gold);
+  color: #181209;
+  font-family: var(--im-acct-mono);
+  font-weight: 700;
+  letter-spacing: .045em;
+  text-transform: uppercase;
+}
+
+#account-root .im-acct-secondary,
+#account-root .im-acct-tab { border-color: var(--im-acct-control-line); background: var(--im-acct-bg); }
+#account-root .im-acct-text { color: var(--im-acct-cyan); text-decoration: underline; text-underline-offset: .18em; }
+#account-root .im-acct-tab { color: var(--im-acct-muted); }
+#account-root .im-acct-tab[aria-pressed="true"] { border-color: var(--im-acct-gold); color: var(--im-acct-gold); }
+#account-root .im-acct-close:hover,
+#account-root .im-acct-button:hover:not([aria-disabled="true"]) { border-color: currentColor; }
+#account-root .im-acct-primary:hover:not([aria-disabled="true"]) { background: #ffca83; }
+#account-root .im-acct-button[aria-disabled="true"] { cursor: not-allowed; opacity: .62; }
+
+#account-root .im-acct-feedback { margin-inline: var(--im-acct-pad); }
+#account-root :is(.im-acct-issue, .im-acct-state) { margin: 0; font-size: .875rem; }
+#account-root :is(.im-acct-issue, .im-acct-state):not(:empty) {
+  margin-block-start: .85rem;
+  padding: .55rem .75rem;
+  border-inline-start: 2px solid currentColor;
+  background: var(--im-acct-bg);
+}
+#account-root .im-acct-issue { color: #ffc0ac; }
+#account-root .im-acct-state { color: var(--im-acct-cyan); }
+
+#account-root .im-acct-body { padding: 1rem var(--im-acct-pad) 1.3rem; }
+#account-root .im-acct-section,
+#account-root .im-acct-form { display: grid; gap: .85rem; align-content: start; min-inline-size: 0; }
+#account-root .im-acct-copy { margin: 0; color: var(--im-acct-muted); font-size: .9rem; }
+#account-root .im-acct-nav,
+#account-root .im-acct-alternatives,
+#account-root .im-acct-submit { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#account-root .im-acct-nav { margin-block-end: 1rem; padding-block-end: 1rem; border-block-end: 1px solid var(--im-acct-line); }
+#account-root .im-acct-alternatives { padding-block-start: .65rem; border-block-start: 1px solid var(--im-acct-line); }
+
+#account-root .im-acct-field,
+#account-root .im-acct-toggle { min-inline-size: 0; font-size: .87rem; font-weight: 600; }
+#account-root .im-acct-field { display: grid; gap: .35rem; }
+#account-root .im-acct-field-label,
+#account-root .im-acct-preferences legend { color: var(--im-acct-ink); }
+#account-root .im-acct-form :is(input:not([type="checkbox"]), select) {
+  min-inline-size: 0;
+  inline-size: 100%;
+  min-block-size: 2.75rem;
+  margin: 0;
+  padding: .58rem .7rem;
+  border: 1px solid var(--im-acct-control-line);
+  border-radius: 2px;
+  background: var(--im-acct-bg);
+  color: var(--im-acct-ink);
+  font: 400 1rem/1.3 system-ui, sans-serif;
+}
+#account-root .im-acct-form input[type="checkbox"] {
+  appearance: auto;
+  margin: 0;
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  accent-color: var(--im-acct-cyan);
+}
+#account-root .im-acct-form small,
+#account-root .im-acct-achievements small { color: var(--im-acct-muted); font-size: .8rem; font-weight: 400; }
+#account-root .im-acct-with-hint { display: grid; gap: .3rem; }
+#account-root .im-acct-preferences {
+  margin: 0;
+  min-inline-size: 0;
+  padding: .25rem .7rem;
+  border: 1px solid var(--im-acct-line);
+  border-radius: 2px;
+}
+#account-root .im-acct-preferences legend { padding-inline: .35rem; font-size: .83rem; font-weight: 650; }
+#account-root .im-acct-toggle {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: .2rem .65rem;
+  align-items: center;
+  min-block-size: 2.75rem;
+  cursor: pointer;
+}
+
+#account-root .im-acct-progress { margin-block-start: .15rem; padding-block-start: .85rem; border-block-start: 1px solid var(--im-acct-line); }
+#account-root .im-acct-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: .45rem;
+  margin: 0;
+}
+#account-root .im-acct-stats > div {
+  padding: .5rem .65rem;
+  border: 1px solid var(--im-acct-line);
+  background: var(--im-acct-bg);
+}
+#account-root .im-acct-stats dt,
+#account-root .im-acct-status-grid dt { color: var(--im-acct-muted); font-size: .76rem; }
+#account-root .im-acct-stats dd { color: var(--im-acct-cyan); margin: 0; font: 650 1.15rem/1.35 var(--im-acct-mono); }
+#account-root .im-acct-achievements,
+#account-root .im-acct-status-list { margin: 0; }
+#account-root .im-acct-achievements { padding: 0; list-style: none; }
+#account-root .im-acct-achievements > li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: .1rem .65rem;
+  padding: .55rem 0;
+  border-block-start: 1px solid var(--im-acct-line);
+  font-size: .9rem;
+}
+#account-root .im-acct-achievements small { grid-column: 2; }
+#account-root .im-acct-badge { padding: .1rem .35rem; border: 1px solid currentColor; color: var(--im-acct-muted); }
+#account-root .im-acct-achievements [data-earned="true"] .im-acct-badge { color: var(--im-acct-gold); }
+
+#account-root .im-acct-admin { display: grid; gap: 1rem; }
+#account-root .im-acct-admin > section { padding: .85rem; border: 1px solid var(--im-acct-line); }
+#account-root .im-acct-status-grid { display: grid; gap: .3rem; margin: 0; }
+#account-root .im-acct-status-grid > div { border-block-start: 1px solid var(--im-acct-line); padding-block-start: .35rem; }
+#account-root .im-acct-status-grid dd { margin: 0; font-size: .9rem; }
+#account-root .im-acct-status-grid .im-acct-status-grid { padding-inline-start: .55rem; }
+#account-root .im-acct-status-list { padding-inline-start: 1rem; }
+
+#account-root .im-acct-footer {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem .9rem;
+  padding: .65rem var(--im-acct-pad);
+  border-block-start: 1px solid var(--im-acct-line);
+  background: var(--im-acct-bg);
+  color: var(--im-acct-muted);
+}
+#account-root .im-acct-connection::before {
+  display: inline-block;
+  inline-size: .4rem;
+  block-size: .4rem;
+  margin-inline-end: .48rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  content: '';
+  vertical-align: .06rem;
+}
+#account-root .im-acct-connection:is([data-connection="signed-in"], [data-connection="guest"]) { color: var(--im-acct-cyan); }
+#account-root .im-acct-connection[data-connection="signed-in"]::before { background: currentColor; }
+
+@media (min-width: 46rem) {
+  #account-root .im-acct-admin { grid-template-columns: minmax(0, .85fr) minmax(0, 1.4fr); align-items: start; }
+}
+
+@media (max-width: 30rem) {
+  #account-root .im-acct-dialog,
+  #account-root .im-acct-dialog[data-view="admin"] {
+    inline-size: calc(100% - 1rem);
+    max-block-size: calc(100% - 1rem);
+    max-block-size: calc(100dvh - 1rem);
+  }
+  #account-root .im-acct-submit > .im-acct-button { flex: 1 1 auto; }
+}
