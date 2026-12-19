@@ -33,6 +33,19 @@ function setSound(next) {
   sound.setAttribute('aria-label',next?'Mute sound':'Unmute sound');sound.title=next?'Mute sound':'Unmute sound';
 }
 setSound(wantsSound);
+let audioUnlocked=false;
+function unlockOnInteraction(e) {
+  if (!e.isTrusted || !wantsSound || audioUnlocked) return;
+  void audio.unlock().then(ok=>{
+    if(!ok || audioUnlocked)return;
+    audioUnlocked=true;
+    document.removeEventListener('pointerdown',unlockOnInteraction,true);
+    document.removeEventListener('keydown',unlockOnInteraction,true);
+    if(joined&&stateName==='ready')audio.cue('ready',.62);
+  });
+}
+document.addEventListener('pointerdown',unlockOnInteraction,true);
+document.addEventListener('keydown',unlockOnInteraction,true);
 sound.addEventListener('click',()=>{setSound(!wantsSound);putStored('iron-sound',wantsSound?'on':'off');if(wantsSound)void audio.unlock();});
 function updateMotion(){motionReduced=motion.matches||accountReduced;document.body.classList.toggle('reduce-motion',motionReduced);stage?.setReduced?.(motionReduced);}
 motion.addEventListener('change',updateMotion);
@@ -52,7 +65,7 @@ function field(title='',subtitle='',action=null) {
 }
 function clearInput(){controls?.clear();input=null;audio.motor(0);}
 function showLobbyError(text, unavailable=false) {
-  brief.hidden=false;deploy.disabled=unavailable;
+  brief.hidden=false;deploy.hidden=false;deploy.disabled=unavailable;
   setText(deploy.querySelector('span'),unavailable?'WEBGL REQUIRED':'RETRY DEPLOYMENT');setText(note,text);
 }
 try {
@@ -199,8 +212,7 @@ function playEvent(e,now){
 
 function begin(){
   if(!stage||worldLost||joined)return;
-  joined=true;retries=0;deploy.disabled=true;setText(deploy.querySelector('span'),'LINKING…');setText(note,'Establishing arena link');
-  if(wantsSound)void audio.unlock();
+  joined=true;retries=0;deploy.hidden=true;setText(note,'Establishing arena link');
   connect();
 }
 deploy.addEventListener('click',begin);
@@ -343,4 +355,4 @@ function animate(now){
   const level=input?Math.hypot(input.mx,input.my):0;audio.motor(document.hidden?0:level);
   stage.draw(dt,visualTank,!enteredAt,motionReduced?0:vibration);;
 }
-if(stage)requestAnimationFrame(animate);
+if(stage){begin();requestAnimationFrame(animate);}
