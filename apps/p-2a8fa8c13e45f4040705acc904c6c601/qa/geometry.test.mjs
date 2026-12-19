@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { clearSegment, contactPath } from './arena-geometry.mjs';
+import { createArenaTrace, decode, parseTarget, summarizeTrace } from './support.mjs';
+
+const map = { width: 55, height: 55, obstacles: [{ x: 27.5, y: 27.5, w: 4, h: 35 }] };
+
+test('clear segments respect cover', () => {
+  assert.equal(clearSegment({ x: 10, y: 27.5 }, { x: 45, y: 27.5 }, map.obstacles), false);
+  assert.equal(clearSegment({ x: 10, y: 5 }, { x: 45, y: 5 }, map.obstacles), true);
+  assert.deepEqual(contactPath({ x: 37, y: 27.5 }, { x: 45, y: 27.5 }, map), []);
+});
+
+test('path reaches an open test contact position around cover', () => {
+  const from = { x: 10, y: 27.5 }, to = { x: 45, y: 27.5 };
+  const route = contactPath(from, to, map);
+  assert.ok(route.length > 2);
+  assert.ok(route.every((point, i) => clearSegment(i ? route[i - 1] : from, point, map.obstacles, 2)));
+  assert.ok(clearSegment(route.at(-1), to, map.obstacles, 0.3));
+});
+
+test('parses exact local/HTTPS origins and requires a handed-off public revision', () => {
+  const revision = '0'.repeat(40);
+  assert.equal(parseTarget({ origin: 'http://127.0.0.1:8181', local: true }).mode, 'loopback');
+  assert.equal(parseTarget({ origin: 'https://example.test', revision }).mode, 'public HTTPS');
+  assert.throws(() => parseTarget({ origin: 'https://example.test' }), /require --revision/);
+  assert.throws(() => parseTarget({ origin: 'https://example.test/path', revision }), /bare origin/);
+  assert.throws(() => parseTarget({ origin: 'https://example.test', local: true }), /loopback/);
+  assert.throws(() => parseTarget({ origin: 'http://example.test', revision }), /public HTTPS/);
+});
+
+test('trace records only exact input acks and never needs frame disclosure for timing', () => {
+  const trace = createArenaTrace();
+  trace.sent(JSON.stringify({ type: 'input', seq: 300 }));
+  const frame = { type: 'state', tick: 99, now: Date.now(), players: [], shots: [] };
+  trace.received(Buffer.from(JSON.stringify({ ...frame, ack: 299 })));
+  trace.received(Buffer.from(JSON.stringify({ ...frame, tick: 100, ack: 300 })));
+  trace.received(Buffer.from(JSON.stringify({ ...frame, tick: 101, ack: 300 })));
+  const summary = summarizeTrace(trace);
+  assert.equal(summary.arrivals.samples, 2);
+  assert.equal(summary.inputToObservedAck.samples, 1);
+  assert.equal(summary.invalidFrames, 0);
+  assert.equal(decode('[]'), null);
+});

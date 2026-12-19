@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101418">
+  <meta name="description" content="Iron Meridian — a real-time armored arena. Fight for control of the dust in your browser.">
+  <title>Iron Meridian — Armored Arena</title>
+  <link rel="icon" href="/meridian.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/account.css">
+  <script type="module" src="/client.mjs"></script>
+  <script type="module" src="/account.mjs"></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="wordmark" href="/" aria-label="Iron Meridian home"><img width="38" height="38" src="/meridian.svg" alt=""><span>IRON <strong>MERIDIAN</strong><small>ARMORED OPERATIONS</small></span></a>
+  <div class="header-center"><span>OPERATIONS TERMINAL</span><i></i><span>SECTOR 07</span></div>
+  <nav aria-label="Game preferences">
+    <button class="icon-button" id="sound-button" aria-label="Unmute sound" title="Unmute sound" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path class="mute-glyph" d="m16 10 5 5m0-5-5 5"/><path class="sound-glyph" d="M16 8a6 6 0 0 1 0 8m2-10a9 9 0 0 1 0 12"/></svg></button>
+    <button class="icon-button help-button" id="help-button" aria-label="Controls" title="Controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16v12H4zM7 9h2m2 0h2m2 0h2M7 12h2m2 0h2m2 0h2m-7 3h6"/></svg></button>
+    <button id="account-button" class="account-button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2"/></svg><span>Account</span></button>
+  </nav>
+</header>
+<main class="shell">
+  <section class="arena" id="arena" aria-label="Iron Meridian arena">
+    <div id="world" class="world" aria-hidden="true"></div>
+    <div class="view-overlay" aria-hidden="true"></div>
+    <div class="frame-corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div class="arena-tag" aria-hidden="true"><span class="zone-line"></span><div><span>ARENA / 01</span><b id="arena-name">DUSTWORKS</b></div></div>
+    <div class="connection" id="connection" data-state="connecting" role="status"><i></i><span>CONNECTING</span></div>
+    <div class="brief" id="brief">
+      <div class="kicker"><span></span> LIVE MULTIPLAYER <i> / </i> ARMORED ARENA</div>
+      <h1>IRON<br><em>MERIDIAN</em><span>.</span></h1>
+      <div class="brief-rule"></div>
+      <p>Steel, sand, and rival crews. Take the field, outmaneuver enemy armor, and rack up eliminations.</p>
+      <div class="deploy-row"><button class="deploy" id="deploy-button" hidden><span>RETRY DEPLOYMENT</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h14m-6-6 6 6-6 6"/></svg></button></div>
+      <div class="brief-note" id="brief-note" aria-live="polite">ESTABLISHING ARENA LINK <i></i> GUEST ACCESS</div>
+    </div>
+    <div class="lobby-index" aria-hidden="true"><span>MERIDIAN INDUSTRIAL ZONE</span><span id="lobby-coords">GRID 07 / NORTH YARD</span></div>
+    <div class="hud" id="hud" hidden>
+      <div class="match-score" id="match-score" aria-label="Match score"><div class="score-blue"><i></i><span>KILLS</span><b id="score-a">0</b></div><div class="score-center"><b id="round-time">--:--</b><span id="round-phase">LIVE</span></div><div class="score-gold"><b id="score-b">0</b><span>LOSSES</span><i></i></div></div>
+      <ul id="kill-feed" class="kill-feed" aria-label="Elimination feed"></ul>
+      <div class="unit" aria-label="Your tank status"><div class="unit-title"><span>ARMOR INTEGRITY</span><b><span id="health">100</span><small>%</small></b></div><div class="bar" id="health-bar"><i></i></div><div class="unit-foot"><span id="tank-id">LOCAL UNIT</span><span id="weapon" data-state="ready">● CANNON READY</span></div></div>
+      <div class="radar" aria-hidden="true"><div class="radar-title">TACTICAL GRID<span>▲ N</span></div><canvas id="minimap" width="144" height="112"></canvas></div>
+      <div id="field-controls-hint" class="field-controls-hint" hidden><span class="hint-desktop">WASD to drive <i>·</i> Mouse to aim <i>·</i> Click to fire</span><span class="hint-touch">Left stick drives <i>·</i> Right stick aims and fires</span></div>
+      <div class="reticle" id="reticle" aria-hidden="true"></div>
+    </div>
+    <div class="field-message" id="field-message" role="status" hidden><div id="field-title"></div><span id="field-subtitle"></span><button id="field-action" class="deploy" hidden></button></div>
+    <div class="touch-controls" id="touch-controls" hidden>
+      <div class="touch-stick" id="move-stick" aria-label="Movement touch stick" role="group"><div class="touch-knob"></div><span>DRIVE</span></div>
+      <div class="touch-stick" id="aim-stick" aria-label="Turret aim and fire touch stick" role="group"><div class="touch-knob"></div><span>AIM &amp; FIRE</span></div>
+    </div>
+    <div class="flash" id="flash" aria-hidden="true"></div>
+  </section>
+  <div class="control-strip">
+    <span class="control-label"><span class="control-diamond"></span> FIELD CONTROLS</span>
+    <div class="desktop-legend"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>Drive</span></span><span><kbd>Mouse</kbd><span>Aim turret</span></span><span><kbd>LMB</kbd><span>Fire</span></span></div>
+    <div class="touch-legend"><span><kbd>LEFT STICK</kbd> Drive</span><span><kbd>RIGHT STICK</kbd> Aim / Fire</span></div>
+    <span class="strip-right">IRON MERIDIAN <span> / </span> OPS</span>
+  </div>
+</main>
+<div id="account-root"></div>
+<dialog id="controls-dialog" class="controls-dialog" aria-labelledby="controls-title">
+  <form method="dialog"><button class="icon-button dialog-close" aria-label="Close controls">×</button></form>
+  <div class="kicker"><span></span> FIELD MANUAL</div><h2 id="controls-title">Drive. Aim. Fire.</h2>
+  <p>Move your hull and aim your turret independently. Use the refinery’s cover to break line of sight.</p>
+  <dl><dt>Desktop</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys to drive. Point to aim and hold left click or <kbd>Space</kbd> to fire. <kbd>J</kbd> / <kbd>L</kbd> aim without a mouse.</dd><dt>Touch</dt><dd>Left stick to drive. Drag the right stick to aim and fire. Lift it to stop firing; you can keep driving.</dd></dl>
+</dialog>
+<noscript><p class="noscript">Iron Meridian needs JavaScript and WebGL 2. Enable JavaScript to play.</p></noscript>
+</body>
+</html>

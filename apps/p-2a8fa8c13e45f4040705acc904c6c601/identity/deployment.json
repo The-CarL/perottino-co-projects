@@ -1,0 +1,14 @@
+{
+  "origin": "https://game.apps.co.carloperottino.com",
+  "region": "us-east-1",
+  "tableArn": "arn:aws:dynamodb:us-east-1:417193622473:table/factory-6d6d0493-6c58-4d00-b712-6c5bfc59b42e-dev-r-work-iron-identity",
+  "tableId": "b8ada9fc-f9fb-4d7e-b3f5-4472cedfa6f0",
+  "poolArn": "arn:aws:cognito-idp:us-east-1:417193622473:userpool/us-east-1_v7WHXk186",
+  "provisioningRevision": "29b00474e21799f7406fceff9f05cc0ee963cb63",
+  "environment": {
+    "IRON_IDENTITY_TABLE": "factory-6d6d0493-6c58-4d00-b712-6c5bfc59b42e-dev-r-work-iron-identity",
+    "IRON_IDENTITY_POOL_ID": "us-east-1_v7WHXk186",
+    "IRON_IDENTITY_CLIENT_ID": "50bs6qvlfom1ptma8en2t9rvig",
+    "IRON_IDENTITY_CLIENT_SECRET_ARN": "arn:aws:secretsmanager:us-east-1:417193622473:secret:/factory/6d6d0493-6c58-4d00-b712-6c5bfc59b42e-dev/projects/iron-cognito-client-8vOvNC"
+  }
+}

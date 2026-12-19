@@ -3,7 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": {"node": ">=22"},
-  "scripts": {"start": "node app.mjs", "test": "node --test test/*.test.mjs"},
-  "dependencies": {"three": "0.184.0", "ws": "8.21.0"}
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node app.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@aws-sdk/client-cognito-identity-provider": "3.1194.0",
+    "@aws-sdk/client-dynamodb": "3.1194.0",
+    "@aws-sdk/client-secrets-manager": "3.1194.0",
+    "@aws-sdk/lib-dynamodb": "3.1194.0",
+    "aws-jwt-verify": "5.2.1",
+    "three": "0.184.0",
+    "ws": "8.23.4"
+  }
 }

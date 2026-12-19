@@ -1,0 +1,21 @@
+{
+  "name": "iron-meridian-qa",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "node --test *.test.mjs",
+    "journeys": "node journeys.mjs",
+    "arena": "node isolated-arena.mjs",
+    "boundary": "node boundary.mjs",
+    "local": "node local-runtime.mjs",
+    "identity": "node identity-journeys.mjs"
+  },
+  "dependencies": {
+    "axe-core": "4.11.1",
+    "playwright-core": "1.57.0",
+    "ws": "8.23.4"
+  }
+}
