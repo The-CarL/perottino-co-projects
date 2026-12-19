@@ -108,7 +108,7 @@ function baseProfile(id, name = `Pilot-${id.slice(0, 5).toUpperCase()}`) {
 function present(id, appSession, profile, adminSub) {
   const progress = Object.fromEntries(Object.keys(statCaps).map((key) => [key, profile[`stat_${key}`] ?? 0]));
   return {
-    id, name: profile.name, skin: skinIds.has(profile.skin) ? profile.skin : 'desert', admin: !!adminSub && id === adminSub && appSession.ownerVerified === true,
+    id, name: profile.name, skin: skinIds.has(profile.skin) ? profile.skin : 'desert', admin: !!adminSub && id === adminSub && appSession.ownerAuthorized === true,
     preferences: { sound: profile.preferences?.sound !== false, reducedMotion: profile.preferences?.reducedMotion === true },
     progress, achievements: achievementsList.map(({ id, title, description, stat, threshold }) => ({ id, title, description, earned: progress[stat] >= threshold })),
   };
@@ -281,8 +281,10 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       const verified = await provider.login(email, password);
       if (!verified?.verified || !idPattern.test(verified.id ?? '') || verified.email !== email) error(401, 'Could not sign in. Check your credentials and confirm your email.');
       if (recovery?.recoveryId) error(409, 'Sign-in is paused for this account. Request a new recovery code to finish.');
-      const ownerVerified = sha(verified.email) === ownerEmailHash;
       const id = verified.id;
+      // Grant elevation only on a fresh provider-verified sign-in while the subject pin is active.
+      // A normal session created before the grant never upgrades retroactively.
+      const ownerAuthorized = id === adminSub && sha(verified.email) === ownerEmailHash;
       const latest = await store.get(epochRow(emailKey));
       if (latest?.recoveryId || (latest?.epoch ?? 0) !== epoch) error(409, 'The account changed during sign-in. Try again.');
       let profile = await store.get(userRow(id));
@@ -294,8 +296,8 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       const old = sessionToken(req);
       if (old) await revokeCurrentSession(req, old);
       const token = randomBytes(32).toString('base64url');
-      const duration = id === adminSub && ownerVerified ? 3600 : 28_800;
-      const session = { id, ownerVerified, emailKey, epoch, ttl: timestamp() + duration };
+      const duration = ownerAuthorized ? 3600 : 28_800;
+      const session = { id, ownerAuthorized, emailKey, epoch, ttl: timestamp() + duration };
       if (!await store.insert(sessionRow(token), session)) throw Error('Session collision');
       res.setHeader('Set-Cookie', sessionCookie(token, duration));
       return { account: present(id, session, profile, adminSub) };
@@ -337,7 +339,7 @@ export async function createIdentityWithAdapters({ origin, defaults, status = ()
       } else if (action === 'profile') {
         const profile = await store.setProfile(userRow(account.id), profileInput(data, account));
         // Never let a profile write change server-authorized identity or privileges.
-        json(res, 200, { account: present(account.id, { ownerVerified: account.admin }, profile, adminSub) });
+        json(res, 200, { account: present(account.id, { ownerAuthorized: account.admin }, profile, adminSub) });
       } else if (action === 'save') {
         if (!Number.isSafeInteger(data.revision) || data.revision < 0 || data.revision >= Number.MAX_SAFE_INTEGER) error(400, 'Reload live operations and retry.');
         let patch;

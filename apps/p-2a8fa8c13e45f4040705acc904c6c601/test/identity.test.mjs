@@ -112,6 +112,9 @@ test('admin requires both independently pinned subject and exact verified owner;
   t.after(noGrant.close);
   assert.equal(noGrant.identity.config().botCount, 10);
   assert.equal((await client(noGrant.origin, owner.cookie()).request('/api/admin')).status, 403);
+  const preGrant = client(noGrant.origin);
+  assert.equal((await act(preGrant, 'login', { email: fixture.ownerEmail, password: pass })).result.account.admin, false);
+  assert.equal((await client(app.origin, preGrant.cookie()).request('/api/admin')).status, 403, 'a verified pre-grant session must never elevate retroactively');
 });
 
 test('expiry, request bounding and rate limiting, guest compatibility', async (t) => {
