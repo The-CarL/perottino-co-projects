@@ -1,16 +1,5 @@
 import * as THREE from '/vendor/three.module.js';
 
-// A standalone preview (never used to determine collision or client movement).
-export const PREVIEW = {width:110,height:82,seed:359,obstacles:[
-  {x:49,y:36,w:13,h:8,kind:'building'},{x:63,y:47,w:13,h:8,kind:'building'},
-  {x:27,y:40,w:7,h:14,kind:'building'},{x:83,y:42,w:7,h:14,kind:'building'},
-  {x:22,y:22,w:14,h:3,kind:'wall'},{x:88,y:60,w:14,h:3,kind:'wall'},
-  {x:52,y:16,w:11,h:3,kind:'barrier'},{x:58,y:66,w:11,h:3,kind:'barrier'},
-  {x:83,y:22,w:5,h:7,kind:'rock'},{x:27,y:60,w:5,h:7,kind:'rock'},
-  {x:8,y:51,w:4,h:6,kind:'rock'},{x:102,y:31,w:4,h:6,kind:'rock'},
-  {x:37,y:52,w:4,h:4,kind:'crate'},{x:73,y:30,w:4,h:4,kind:'crate'},
-  {x:68,y:12,w:4,h:5,kind:'crate'},{x:42,y:70,w:4,h:5,kind:'crate'},
-]};
 const MATS = {sand:0x9f805b, berm:0x7a6248, earth:0x58483d, shell:0x676e61, edge:0x393e3a, roof:0x879080, tile:0x505a55, dusk:0x412f25, rust:0xa75c32, gold:0xd7aa57, cream:0xc4b791, concrete:0x938d74, black:0x242927, teal:0x79c3ad, amber:0xe6a961, railing:0xaf844f};
 const SHAPE = {box:new THREE.BoxGeometry(1,1,1),cyl:new THREE.CylinderGeometry(.5,.5,1,12),rock:new THREE.DodecahedronGeometry(.55,0)};
 const dummy = new THREE.Object3D();
@@ -19,19 +8,19 @@ function randomizer(seed) {
   let t = seed >>> 0;
   return () => {t += 0x6D2B79F5;let z=t;z=Math.imul(z^z>>>15,z|1);z^=z+Math.imul(z^z>>>7,z|61);return ((z^z>>>14)>>>0)/4294967296;};
 }
-function canvasTexture(c) {
+function canvasTexture(c,compact) {
   const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  tex.colorSpace = THREE.SRGBColorSpace;tex.anisotropy=compact?1:4;
   return tex;
 }
 
-function paintTerrain(map, rand) {
-  const c=document.createElement('canvas');c.width=1024;c.height=768;
+function paintTerrain(map, rand, compact) {
+  const c=document.createElement('canvas');c.width=compact?512:1024;c.height=compact?384:768;
   const ctx=c.getContext('2d');
   const sizeX=c.width/map.width, sizeY=c.height/map.height;
   const pix=ctx.createImageData(c.width,c.height);
   for(let i=0;i<pix.data.length;i+=4){
-    const x=(i/4)%c.width, y=(i/4/c.width)|0;
+    const x=((i/4)%c.width)*(compact?2:1), y=((i/4/c.width)|0)*(compact?2:1);
     const f=(rand()-.5)*16+3*Math.sin(x*.026+y*.008)+4*Math.sin(y*.047+x*.009)+7*Math.cos((x+y)*.007)+3*Math.sin((x-y)*.013);
     pix.data[i]=163+f;pix.data[i+1]=130+f*.9;pix.data[i+2]=91+f*.8;pix.data[i+3]=255;
   }
@@ -45,7 +34,7 @@ function paintTerrain(map, rand) {
   const W=map.width,H=map.height;
   lane([[W*.06,H*.61],[W*.29,H*.61],[W*.39,H*.49],[W*.73,H*.49],[W*.87,H*.63],[W*.93,H*.63]]);
   lane([[W*.7,H*.08],[W*.7,H*.25],[W*.54,H*.43],[W*.54,H*.73],[W*.63,H*.83],[W*.82,H*.83]]);
-  for(let i=0;i<2100;i++){
+  for(let i=0;i<(compact?550:2100);i++){
     const x=rand()*W,y=rand()*H,r=.1+rand()*.72;
     ctx.fillStyle=rand()<.5?'#60412720':'#f5d39825'; ctx.beginPath();ctx.ellipse(x,y,r,r*(.22+rand()*.30),.2+rand()*.5,0,Math.PI*2);ctx.fill();
   }
@@ -74,23 +63,39 @@ function paintTerrain(map, rand) {
     const y=2+i*(H-5)/20;
     ctx.fillStyle=i%5?'#d9b0739e':'#f3d387cc';ctx.fillRect(side,y,i%5?1.2:2.8,.13);
   }
-  return canvasTexture(c);
+  return canvasTexture(c,compact);
 }
 
-function createMap(scene, map) {
+// Static low-GPU shadows are painted in the terrain, and static cover is lit
+// per vertex once here. This keeps top and side faces readable without a live
+// light shader or a separate draw per material/shape combination.
+function bakedShape(source){
+  const g=source.clone(), normal=g.getAttribute('normal'), rgb=[];
+  for(let i=0;i<normal.count;i++){
+    const key=Math.max(0,-.46*normal.getX(i)+.75*normal.getY(i)-.47*normal.getZ(i));
+    const v=.58+.80*key;rgb.push(v*1.06,v,v*.92);
+  }
+  g.setAttribute('color',new THREE.Float32BufferAttribute(rgb,3));return g;
+}
+
+function createMap(scene, map, compact) {
   const group=new THREE.Group(), pool = new Map(), materials = new Map();
+  const baked=new Map(), tint=new THREE.Color();
   scene.add(group);
-  const rand=randomizer(Number(map.seed)||359), W=map.width,H=map.height;
+  const seed=Number(map.seed)||359, rand=randomizer(seed), W=map.width,H=map.height;
   const {width,height,obstacles}=map;
-  const tex=paintTerrain(map,rand);
-  const ground=new THREE.Mesh(new THREE.PlaneGeometry(width,height), new THREE.MeshLambertMaterial({map:tex}));
+  const tex=paintTerrain(map,randomizer(seed),compact);
+  const surface=compact?THREE.MeshBasicMaterial:THREE.MeshLambertMaterial;
+  const ground=new THREE.Mesh(new THREE.PlaneGeometry(width,height), new surface({map:tex}));
   ground.rotation.x=-Math.PI/2;ground.position.set(width*.5,-.04,height*.5);ground.receiveShadow=true;group.add(ground);
-  const soil=new THREE.Mesh(new THREE.PlaneGeometry(W+270,H+270),new THREE.MeshLambertMaterial({color:0x8a6d52}));
+  const soil=new THREE.Mesh(new THREE.PlaneGeometry(W+270,H+270),new surface({color:0x8a6d52}));
   soil.rotation.x=-Math.PI/2;soil.position.set(W*.5,-.14,H*.5);soil.receiveShadow=true;group.add(soil);
-  function add(key,x,y,z,w,h,d,yaw=0,shape='box',cast=true,tilt=0) {
-    const batch=`${key}/${shape}`;
+  function add(key,x,y,z,w,h,d,yaw=0,shape='box',solid=true,tilt=0) {
+    if(compact&&!solid&&key!=='gold'&&key!=='dusk'&&key!=='teal'&&key!=='amber')return;
+    const batch=compact?shape:`${key}/${shape}`;
     if (!pool.has(batch)) pool.set(batch,{key,shape,list:[]});
-    dummy.position.set(x,y,z);dummy.scale.set(w,h,d);dummy.rotation.set(tilt,yaw,0);dummy.updateMatrix();pool.get(batch).list.push(dummy.matrix.clone());
+    dummy.position.set(x,y,z);dummy.scale.set(w,h,d);dummy.rotation.set(tilt,yaw,0);dummy.updateMatrix();
+    pool.get(batch).list.push([dummy.matrix.clone(),key]);
   }
   function capsule(x,y,z,w,h,d,key='rust',turn=0){add(key,x,y,z,w,h,d,turn,'cyl');}
   for(const [i,o] of obstacles.entries()){
@@ -170,31 +175,38 @@ function createMap(scene, map) {
   // The perimeter remains distinct from the collision footprint.
   add('earth',W*.5,-.13,-.30,W+1,.44,.6);add('earth',W*.5,-.13,H+.3,W+1,.44,.6);
   add('earth',-.30,-.13,H*.5,.6,.44,H);add('earth',W+.30,-.13,H*.5,.6,.44,H);
-  for(let i=0;i<84;i++){
+  for(let i=0;i<(compact?36:84);i++){
     const edge=i%4,x=edge<2?rand()*W:(edge===2?-.62:W+.62),z=edge>=2?rand()*H:(edge===0?-.62:H+.62);
     add(i%3?'edge':'gold',x,.5,z,.23,1,.23);if(i%7===0) add('amber',x,1.015,z,.21,.10,.21,0,'box',false);
   }
-  for(let i=0;i<96;i++){
+  for(let i=0;i<(compact?28:96);i++){
     const side=i%4,j=(rand()-.5)*2, gap=1+rand()*12;
     const x=side<2?W*(.5+j*.65):side===2?-gap:W+gap;
     const z=side>=2?H*(.5+j*.65):side===0?-gap:H+gap;
     const s=.21+rand()*2.3;
-    add(i%3?'berm':'earth',x,(rand()*.45)*s,z,s*1.7,s*.62,s*1.0,rand()*6,'rock',false);
+    add(i%3?'berm':'earth',x,(rand()*.45)*s,z,s*1.7,s*.62,s*1.0,rand()*6,'rock');
   }
   // Low-profile grit within navigable space; never a false obstruction.
-  for(let i=0;i<250;i++){
+  for(let i=0;i<(compact?0:250);i++){
     const x=rand()*W,z=rand()*H,s=.06+rand()*.25;
     add(i%3?'berm':'sand',x,.02,z,s*1.9,s*.12,s*1.0,rand()*6,'rock',false);
   }
+  if(compact)materials.set('compact',new THREE.MeshBasicMaterial({vertexColors:true}));
   for(const {key,shape,list} of pool.values()){
+    if(compact){
+      if(!baked.has(shape))baked.set(shape,bakedShape(SHAPE[shape]));
+      const mesh=new THREE.InstancedMesh(baked.get(shape),materials.get('compact'),list.length);
+      list.forEach(([m,skin],i)=>{mesh.setMatrixAt(i,m);mesh.setColorAt(i,tint.setHex(MATS[skin]));});
+      group.add(mesh);continue;
+    }
     if(!materials.has(key)) {
       materials.set(key,new THREE.MeshLambertMaterial({color:MATS[key],emissive:key==='teal'?0x336e52:key==='amber'?0xbc581c:0,emissiveIntensity:.35}));
     }
     const mesh=new THREE.InstancedMesh(SHAPE[shape],materials.get(key),list.length);
-    list.forEach((m,i)=>mesh.setMatrixAt(i,m));mesh.instanceMatrix.needsUpdate=true;
+    list.forEach(([m],i)=>mesh.setMatrixAt(i,m));mesh.instanceMatrix.needsUpdate=true;
     group.add(mesh);
   }
-  const dispose=()=>{scene.remove(group);ground.geometry.dispose();ground.material.dispose();soil.geometry.dispose();soil.material.dispose();tex.dispose();materials.forEach(m=>m.dispose());group.traverse(x=>{if(x.isInstancedMesh) x.dispose();});};
+  const dispose=()=>{scene.remove(group);ground.geometry.dispose();ground.material.dispose();soil.geometry.dispose();soil.material.dispose();tex.dispose();materials.forEach(m=>m.dispose());baked.forEach(g=>g.dispose());group.traverse(x=>{if(x.isInstancedMesh) x.dispose();});};
   return {dispose};
 }
 
@@ -203,28 +215,37 @@ export function createStage(container) {
   let reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
   const canvas=document.createElement('canvas');
   const context=canvas.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'});
-  if(!context)throw new Error('WebGL 2 not available');
+  if(!context)return null;
   const debug=context.getExtension('WEBGL_debug_renderer_info');
   const driver=debug?context.getParameter(debug.UNMASKED_RENDERER_WEBGL):'';
   const software=/swiftshader|llvmpipe|software rasterizer/i.test(driver);
+  const compact=software||navigator.deviceMemory<=2||((coarse||!debug)&&navigator.hardwareConcurrency<=4);
   const renderer=new THREE.WebGLRenderer({canvas,context,alpha:false});
-  const maxRatio=Math.min(devicePixelRatio||1,software?.70:coarse?1.35:1.65);
-  let ratio=maxRatio, slowFrames=0, fastFrames=0, sinceDraw=0;
-  renderer.setPixelRatio(ratio);
+  const dprCeiling=Math.min(devicePixelRatio||1,software?.72:compact?1:coarse?1.35:1.65);
+  const pixelBudget=software?235000:compact?440000:2500000;
+  let maxRatio=dprCeiling, ratio=maxRatio, slowFrames=0, fastFrames=0, lastDraw=-Infinity;
   renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.16;
   renderer.outputColorSpace=THREE.SRGBColorSpace;container.replaceChildren(renderer.domElement);
   const scene=new THREE.Scene();scene.background=new THREE.Color(0x9d8060);scene.fog=new THREE.Fog(0xaf8c67,79,166);
-  scene.add(new THREE.HemisphereLight(0xfff2d4,0x585f64,2.0));
-  const sun=new THREE.DirectionalLight(0xffd0a0,2.65);sun.position.set(27,52,12);
-  scene.add(sun,sun.target);
-  const fill=new THREE.DirectionalLight(0xa1e5ea,.32);fill.position.set(40,20,65);scene.add(fill);
-  let map=PREVIEW, land=null, mapKey=keyFor(map);
+  const sun=compact?null:new THREE.DirectionalLight(0xffd0a0,2.65);
+  if(sun){
+    scene.add(new THREE.HemisphereLight(0xfff2d4,0x585f64,2.0),sun,sun.target);
+    const fill=new THREE.DirectionalLight(0xa1e5ea,.32);fill.position.set(40,20,65);scene.add(fill);
+  }
+  let map=null, land=null, mapKey='';
   const camera=new THREE.OrthographicCamera(-1,1,1,-1,.1,220);
-  const focus=new THREE.Vector3(53,0,41);
+  const focus=new THREE.Vector3();
   function keyFor(m){return `${m.width}/${m.height}/${m.seed}/`+m.obstacles.map(o=>[o.x,o.y,o.w,o.h,o.kind].join(':')).join('|');}
   const ray=new THREE.Raycaster(), pointer=new THREE.Vector2(), point=new THREE.Vector3(), groundPlane=new THREE.Plane(new THREE.Vector3(0,1,0),0);
-  let width=1,height=1,elapsed=0,hasInvalidated=true,wasLobby=true,deviceAspect=1;
-  const resize=()=>{width=container.clientWidth||1;height=container.clientHeight||1;deviceAspect=width/height;renderer.setSize(width,height,false);hasInvalidated=true;};
+  let width=0,height=0,elapsed=0,hasInvalidated=true,deviceAspect=1;
+  const resize=()=>{
+    const w=container.clientWidth||1,h=container.clientHeight||1;
+    if(w===width&&h===height)return;
+    width=w;height=h;deviceAspect=width/height;
+    maxRatio=Math.min(dprCeiling,Math.sqrt(pixelBudget/(width*height)));
+    ratio=maxRatio;renderer.setDrawingBufferSize(width,height,ratio);
+    hasInvalidated=true;
+  };
   const observer=new ResizeObserver(resize);observer.observe(container);resize();
   function setMap(next) {
     if (!next || !(next.width>0 && next.height>0) || !Array.isArray(next.obstacles)) return;
@@ -241,32 +262,26 @@ export function createStage(container) {
     return Math.atan2(point.z-tank.y,point.x-tank.x);
   }
   let view=46;
-  function draw(dt, tank, lobby, shake=0) {
-    elapsed+=dt;sinceDraw+=dt;
-    if(lobby&&reduced&&!hasInvalidated&&wasLobby)return;
-    if(!hasInvalidated&&wasLobby===lobby&&sinceDraw<(software?.083:lobby?.032:0))return;
-    sinceDraw=0;
-    if(!software&&!lobby&&!hasInvalidated){
+  function draw(dt,tank,shake=0,now=performance.now()) {
+    if(!map||!tank)return;
+    elapsed+=dt;
+    if(!hasInvalidated&&compact&&now-lastDraw<(software?1000/15:1000/30))return;
+    lastDraw=now;
+    if(!software&&!hasInvalidated){
       if(dt>.026){slowFrames++;fastFrames=0;}else if(dt<.019){fastFrames++;slowFrames=Math.max(0,slowFrames-2);}else{fastFrames=0;slowFrames=Math.max(0,slowFrames-1);}
-      if(slowFrames>=45&&ratio>.72){ratio=Math.max(.70,ratio*.84);renderer.setPixelRatio(ratio);slowFrames=0;}
+      const floor=Math.min(maxRatio,compact?.57:.70);
+      if(slowFrames>=45&&ratio>floor){ratio=Math.max(floor,ratio*.84);renderer.setPixelRatio(ratio);slowFrames=0;}
       if(fastFrames>=420&&ratio<maxRatio){ratio=Math.min(maxRatio,ratio+.12);renderer.setPixelRatio(ratio);fastFrames=0;}
     }
-    let cx,cy,spread;
-    if(lobby){
-      cx=map.width*(deviceAspect>1.1?.47:.61)+(reduced?0:Math.sin(elapsed*.19)*1.1);
-      cy=map.height*.45+(reduced?0:Math.cos(elapsed*.21)*1.4);
-      spread=deviceAspect>1.24?Math.max(47,59-Math.max(0,deviceAspect-1.6)*6):48;
-    }else if(tank){
-      cx=clamp(tank.x,-1,map.width+1);cy=clamp(tank.y,-1,map.height+1);spread=deviceAspect<.95?42:33;
-    }else{cx=map.width*.53;cy=map.height*.52;spread=46;}
-    const lerp=reduced||hasInvalidated||wasLobby!==lobby?1:1-Math.exp(-dt*(lobby?3:7));
+    const cx=clamp(tank.x,-1,map.width+1),cy=clamp(tank.y,-1,map.height+1),spread=deviceAspect<.95?42:33;
+    const lerp=reduced||hasInvalidated?1:1-Math.exp(-dt*7);
     focus.x+=(cx-focus.x)*lerp;focus.z+=(cy-focus.z)*lerp;view+=(spread-view)*lerp;
     const jitter=reduced?0:shake;const x=focus.x+Math.sin(elapsed*122)*jitter,z=focus.z+Math.cos(elapsed*96)*jitter;
     camera.position.set(x,48,z+32);camera.lookAt(x,0,z);camera.updateMatrixWorld();
     camera.left=-view*deviceAspect*.5;camera.right=-camera.left;camera.top=view*.5;camera.bottom=-camera.top;camera.updateProjectionMatrix();
-    sun.position.set(focus.x-26,46,focus.z-33);sun.target.position.copy(focus);
-    if(!land)land=createMap(scene,map);
-    renderer.render(scene,camera);hasInvalidated=false;wasLobby=lobby;
+    if(sun){sun.position.set(focus.x-26,46,focus.z-33);sun.target.position.copy(focus);}
+    if(!land)land=createMap(scene,map,compact);
+    renderer.render(scene,camera);hasInvalidated=false;
   }
-  return {scene,camera,canvas:renderer.domElement,setMap,draw,aimFromScreen,invalidate(){hasInvalidated=true;},setReduced(value){reduced=!!value;hasInvalidated=true;},getMap:()=>map,dispose(){observer.disconnect();land?.dispose();renderer.dispose();}};
+  return {scene,camera,compact,canvas:renderer.domElement,setMap,draw,aimFromScreen,invalidate(){hasInvalidated=true;},setReduced(value){reduced=!!value;hasInvalidated=true;},getMap:()=>map,dispose(){observer.disconnect();land?.dispose();renderer.dispose();}};
 }

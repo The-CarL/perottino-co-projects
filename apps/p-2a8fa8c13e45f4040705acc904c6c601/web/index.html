@@ -10,7 +10,7 @@
   <link rel="icon" href="/meridian.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/account.css">
-  <script type="module" src="/client.mjs"></script>
+  <script type="module" src="/entry.mjs"></script>
   <script type="module" src="/account.mjs"></script>
 </head>
 <body>
@@ -35,7 +35,7 @@
       <h1>IRON<br><em>MERIDIAN</em><span>.</span></h1>
       <div class="brief-rule"></div>
       <p>Steel, sand, and rival crews. Take the field, outmaneuver enemy armor, and rack up eliminations.</p>
-      <div class="deploy-row"><button class="deploy" id="deploy-button" hidden><span>RETRY DEPLOYMENT</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h14m-6-6 6 6-6 6"/></svg></button></div>
+      <div class="deploy-row"><button class="deploy" id="deploy-button" hidden><span>RETRY DEPLOYMENT</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 12h14m-6-6 6 6-6 6"/></svg></button><button class="deploy" id="field-reload" hidden>RELOAD FIELD</button></div>
       <div class="brief-note" id="brief-note" aria-live="polite">ESTABLISHING ARENA LINK <i></i> GUEST ACCESS</div>
     </div>
     <div class="lobby-index" aria-hidden="true"><span>MERIDIAN INDUSTRIAL ZONE</span><span id="lobby-coords">GRID 07 / NORTH YARD</span></div>

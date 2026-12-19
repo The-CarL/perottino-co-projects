@@ -1,25 +1,20 @@
 import * as THREE from '/vendor/three.module.js';
 import {createStage} from '/stage.mjs';
 import {createTank} from '/tanks.mjs';
-import {createAudio} from '/audio.mjs';
 import {createControls} from '/controls.mjs';
 import {createEffects} from '/effects.mjs';
 
 const $=id=>document.getElementById(id);
-const arena=$('arena'), deploy=$('deploy-button'), note=$('brief-note'), brief=$('brief'), hud=$('hud');
-const badge=$('connection'), badgeText=badge.querySelector('span'), message=$('field-message');
-const minimap=$('minimap'), mc=minimap.getContext('2d'), help=$('controls-dialog'), helpButton=$('help-button'), sound=$('sound-button');
-const audio=createAudio(), motion=matchMedia('(prefers-reduced-motion:reduce)');
-const getStored=(key,fallback)=>{try{return localStorage.getItem(key) ?? fallback;}catch{return fallback;}};
-const putStored=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
+export function startClient(link,audio,accountReduced) {
+const arena=$('arena'), brief=$('brief'), hud=$('hud'), message=$('field-message');
+const minimap=$('minimap'), mc=minimap.getContext('2d');
+const motion=matchMedia('(prefers-reduced-motion:reduce)');
 const defined=(n,def)=>Number.isFinite(n)?n:def;
-let wantsSound=getStored('iron-sound','on')!=='off', accountReduced=false, audioUnlocked=false;
-let stage, controls, fx, id=null, map=null, ws=null, joined=false, welcomed=false, latest=null, reception=0;
-let retries=0, retryTimer=0, openDeadline=0, closeMode='', seq=0, stateName='standby', tank=null, input=null;
-let lastFrame=0, lastInbound=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
-let lastSent=-Infinity, lastPulse=performance.now(), resumeGraceUntil=0;
+let stage, controls, fx, id=null, map=null, welcome=null, latest=null, reception=0;
+let stateName='standby', tank=null, input=null;
+let lastFrame=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
 let cfg={}, vibration=0, worldLost=false, motionReduced=false, controlsTimer=0;
-const tanks=new Map(), shots=new Map(), eventIds=new Set(), events=[], preview=[];
+const tanks=new Map(), shots=new Map(), eventIds=new Set(), events=[];
 const hpBar=$('health-bar').firstElementChild, weapon=$('weapon');
 const shipColor=local=>local?0x82e0ca:0xebad6b;
 const labelColor=local=>local?'#c8f6e9':'#ffe3bb';
@@ -28,35 +23,8 @@ const blendAngle=(a,b,k)=>a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*k;
 const skinVariant=s=>s==='carbon'?'heavy':s==='cobalt'?'scout':s==='ember'?'heavy':'standard';
 const setText=(el,t)=>{const str=String(t);if(el.textContent!==str)el.textContent=str;};
 
-function setSound(next) {
-  wantsSound=next;audio.setMuted(!next);sound.setAttribute('aria-pressed',String(next));
-  sound.setAttribute('aria-label',next?'Mute sound':'Unmute sound');sound.title=!next?'Unmute sound':audioUnlocked?'Mute sound':'Audio starts with your first game input';
-}
-setSound(wantsSound);
-function startAudio() {
-  if (!wantsSound || audioUnlocked) return;
-  void audio.unlock().then(ok=>{
-    if(!ok || audioUnlocked)return;
-    audioUnlocked=true;if(wantsSound)sound.title='Mute sound';
-    document.removeEventListener('pointerdown',unlockOnInteraction,true);
-    document.removeEventListener('keydown',unlockOnInteraction,true);
-    if(joined&&stateName==='ready')audio.cue('ready',.62);
-  });
-}
-function unlockOnInteraction(e) {if(e.isTrusted&&!e.target?.closest?.('#sound-button'))startAudio();}
-document.addEventListener('pointerdown',unlockOnInteraction,true);
-document.addEventListener('keydown',unlockOnInteraction,true);
-sound.addEventListener('click',()=>{setSound(!wantsSound);putStored('iron-sound',wantsSound?'on':'off');if(wantsSound)startAudio();});
-function updateMotion(){motionReduced=motion.matches||accountReduced;document.body.classList.toggle('reduce-motion',motionReduced);stage?.setReduced?.(motionReduced);}
-motion.addEventListener('change',updateMotion);
-document.addEventListener('iron:account',e=>{
-  const prefs=e.detail?.account?.preferences;accountReduced=!!prefs?.reducedMotion;updateMotion();
-  setSound(typeof prefs?.sound==='boolean'?prefs.sound:getStored('iron-sound','on')!=='off');
-});
-helpButton.addEventListener('click',()=>{controls?.clear();help.showModal();});
-$('account-button').addEventListener('click',()=>controls?.clear());
-help.addEventListener('close',()=>helpButton.focus({preventScroll:true}));
-function status(name, text) {stateName=name;badge.dataset.state=name;setText(badgeText,text);}
+function updateMotion(){motionReduced=motion.matches||accountReduced;document.body.classList.toggle('reduce-motion',motionReduced);stage.setReduced(motionReduced);}
+function status(name,text){stateName=name;link.status(name,text);}
 function field(title='',subtitle='',action=null) {
   message.hidden=!title;
   if(!title)return;
@@ -64,46 +32,23 @@ function field(title='',subtitle='',action=null) {
   $('field-action').hidden=!action;if(action)setText($('field-action'),action);
 }
 function clearInput(){controls?.clear();input=null;audio.motor(0);}
-function showLobbyError(text, unavailable=false) {
-  brief.hidden=false;deploy.hidden=false;deploy.disabled=unavailable;
-  setText(deploy.querySelector('span'),unavailable?'WEBGL REQUIRED':'RETRY DEPLOYMENT');setText(note,text);
-  // The scenic fallback is for offline/error state only. First-load shader
-  // compilation must not compete with an in-progress connection.
-  if(!unavailable)requestAnimationFrame(()=>{
-    if(!joined&&!enteredAt&&!worldLost&&!preview.length){makePreview();stage.invalidate();}
-  });
-}
-try {
-  stage=createStage($('world'));fx=createEffects(stage.scene);
-  controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
-  updateMotion();
-  stage.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();worldLost=true;clearInput();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');if(joined)field('Graphics interrupted','Waiting for your browser to restore WebGL.');});
-  stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate();if(joined&&welcomed&&latest&&ws?.readyState===WebSocket.OPEN)markReady(performance.now());else if(!joined)begin();});
-} catch(e) {
-  console.warn('Iron Meridian could not initialize its 3D renderer.',e?.name);
-  stage=null;
-  status('offline','GRAPHICS OFFLINE');showLobbyError('Enable hardware acceleration or try a WebGL 2 capable browser.',true);
-}
-function makePreview() {
-  const models=[
-    {x:69,y:38,a:-.31,aim:-.64,team:'cyan',variant:'heavy'},
-    {x:73,y:51,a:-.65,aim:-.87,team:'cyan',variant:'scout'},
-    {x:85,y:56,a:-2.27,aim:-2.24,team:'amber',variant:'standard'},
-    {x:86,y:34,a:2.15,aim:2.50,team:'amber',variant:'heavy'},
-  ];
-  for(const [i,pos] of models.entries()){
-    const t=createTank(pos);t.root.scale.setScalar(i===0?1.26:1.08);t.root.position.set(pos.x,0,pos.y);
-    t.root.rotation.y=Math.PI*.5-pos.a;t.turret.rotation.y=pos.a-pos.aim;
-    stage.scene.add(t.root);preview.push(t);
-    const ring=new THREE.Mesh(new THREE.RingGeometry(1.55,1.61,36),new THREE.MeshBasicMaterial({color:shipColor(pos.team==='cyan'),transparent:true,opacity:.68,side:THREE.DoubleSide}));
-    ring.rotation.x=-Math.PI*.5;ring.position.set(pos.x,.02,pos.y);stage.scene.add(ring);t.previewRing=ring;
-  }
-}
-function removePreview(){for(const t of preview){t.dispose();stage.scene.remove(t.root,t.previewRing);t.previewRing.material.dispose();t.previewRing.geometry.dispose();}preview.length=0;}
+stage=createStage($('world'));
+if(!stage)return null;
+fx=createEffects(stage.scene);
+controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
+updateMotion();motion.addEventListener('change',updateMotion);
+stage.canvas.addEventListener('webglcontextlost',e=>{
+  e.preventDefault();worldLost=true;neutral();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');
+  if(enteredAt)field('Graphics interrupted','Waiting for your browser to restore WebGL.');
+});
+stage.canvas.addEventListener('webglcontextrestored',()=>{
+  worldLost=false;stage.invalidate();
+  if(!link.live())setPhase('reconnecting');
+});
 
 const ringGeo=new THREE.RingGeometry(1.47,1.53,36), shotGeo=new THREE.CylinderGeometry(.08,.17,1.45,6), shotGlowGeo=new THREE.SphereGeometry(.15,7,5);
-const ringMats=[false,true].map(local=>new THREE.MeshBasicMaterial({color:shipColor(local),side:THREE.DoubleSide,transparent:true,opacity:local?.9:.64}));
-const shieldMat=new THREE.MeshBasicMaterial({color:0x83eac8,side:THREE.DoubleSide,transparent:true,opacity:.50});
+const ringMats=[false,true].map(local=>new THREE.MeshBasicMaterial({color:shipColor(local),transparent:true,opacity:local?.9:.64}));
+const shieldMat=new THREE.MeshBasicMaterial({color:0x83eac8,transparent:true,opacity:.50});
 const shadowGeo=new THREE.PlaneGeometry(3.9,4.5);
 const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=64;
 const shadowCtx=shadowCanvas.getContext('2d');
@@ -141,7 +86,7 @@ function clearWorld(){
 }
 function addTank(p){
   const local=p.id===id;
-  const t=createTank({team:local?'cyan':'amber',variant:skinVariant(p.skin),skin:p.skin});
+  const t=createTank({team:local?'cyan':'amber',variant:skinVariant(p.skin),skin:p.skin,compact:stage.compact});
   t.root.scale.setScalar(.97);
   const marker=createMarker(local);
   const pivot=new THREE.Group();pivot.add(contactShadow(),t.root,marker.sprite);
@@ -173,7 +118,7 @@ function trackState(frame,now) {
   tank=mine;
   if(mine.alive&&!aliveBefore){
     controls.syncAim(mine.aim);
-    controls.setEnabled(!worldLost);
+    controls.setEnabled(!worldLost&&stateName==='ready');
     if(aliveBefore===false)audio.cue('ready',.67);
   }else if(!mine.alive&&aliveBefore) {
     clearInput();controls.setEnabled(false);audio.cue('loss',.61);
@@ -208,8 +153,10 @@ function feed(e,now) {
 function playEvent(e,now){
   const actor=tanks.get(e.actor), local=e.actor===id, dist=tank?Math.hypot(e.x-tank.x,e.y-tank.y):40;
   const strength=local||e.target===id?1:Math.max(0,1-dist/41)*.61;
-  const muzzle=actor?.pivot.visible&&actor.p.alive?fx.muzzle(actor):null;
-  fx.emit(e.kind,e.x,e.y,{a:defined(e.a,actor?.aim||0),muzzle,reduced:motionReduced});
+  if(dist<55||local||e.target===id){
+    const muzzle=actor?.pivot.visible&&actor.p.alive?fx.muzzle(actor):null;
+    fx.emit(e.kind,e.x,e.y,{a:defined(e.a,actor?.aim||0),muzzle,reduced:motionReduced||stage.compact});
+  }
   if(e.kind==='fire') {
     if(actor)actor.kick=.20;
     if(local){lastLocalFire=now;vibration=.055;}
@@ -221,17 +168,9 @@ function playEvent(e,now){
   }
 }
 
-function begin(){
-  if(!stage||worldLost||joined)return;
-  removePreview();
-  joined=true;retries=0;deploy.hidden=true;setText(note,'Establishing arena link');
-  connect();
-}
-deploy.addEventListener('click',begin);
-$('field-action').addEventListener('click',()=>{clearTimeout(retryTimer);retryTimer=0;if(!ws&&joined)connect();});
 function markReady(now){
-  retries=0;status('ready','LINK LIVE');brief.hidden=true;
-  $('lobby-coords').parentElement.hidden=true;removePreview();hud.hidden=false;
+  status('ready','LINK LIVE');brief.hidden=true;
+  $('lobby-coords').parentElement.hidden=true;hud.hidden=false;
   $('touch-controls').hidden=false;arena.classList.add('is-live');arena.tabIndex=0;field();
   controls.setEnabled(!!tank?.alive);
   if(!enteredAt){enteredAt=now;controlsTimer=now+9000;audio.cue('ready',.79);}
@@ -239,83 +178,32 @@ function markReady(now){
     arena.focus({preventScroll:true});
   }
 }
-function connect(){
-  if(!joined||ws)return;
-  clearTimeout(retryTimer);retryTimer=0;welcomed=false;seq=0;lastSent=-Infinity;lastInbound=performance.now();
-  status(retries?'reconnecting':'connecting',retries?'RECONNECTING':'CONNECTING');
-  if(!brief.hidden)setText(note,'Establishing arena link');
-  else field('Reconnecting','Re-establishing your arena link…');
-  const address=new URL('/play',location.href);address.protocol=location.protocol==='https:'?'wss:':'ws:';
-  let sock;
-  try {sock=new WebSocket(address);} catch {scheduleRetry();return;}
-  ws=sock;closeMode='';openDeadline=performance.now()+6600;
-  sock.addEventListener('message',e=>{
-    if(ws!==sock||sock.readyState!==WebSocket.OPEN||!joined)return;
-    let f;try{f=JSON.parse(e.data);}catch{return;}
-    const now=performance.now();
-    if(f.type==='welcome'&&!welcomed&&typeof f.id==='string'&&f.map?.width>0&&f.map?.height>0&&Array.isArray(f.map.obstacles)){
-      clearWorld();id=f.id;map=f.map;cfg=f.config||{};welcomed=true;lastInbound=now;
-      stage.setMap(map);
-    }
-    if(f.type==='state'&&welcomed&&Number.isFinite(f.now)&&Array.isArray(f.players)&&Array.isArray(f.shots)) {
-      if(!f.players.some(p=>p?.id===id))return;
-      lastInbound=now;openDeadline=0;reception=now;latest=f;if(f.config)cfg=f.config;
-      trackState(f,now);
-      if(stateName!=='ready'&&!worldLost)markReady(now);
-    }
-  });
-  sock.addEventListener('error',()=>{if(ws===sock&&sock.readyState===WebSocket.OPEN)sock.close();});
-  sock.addEventListener('close',()=>{
-    if(ws!==sock)return;ws=null;openDeadline=0;clearInput();controls.setEnabled(false);
-    if(!joined)return;
-    if(closeMode==='identity'){connect();return;}
-    scheduleRetry();
-  });
-}
-function scheduleRetry(){
-  retries++;
-  if(!enteredAt&&retries>=3){
-    joined=false;status('offline','ARENA UNAVAILABLE');showLobbyError('Check your connection or wait for an open seat, then retry.');return;
+function setPhase(phase){
+  if(worldLost||!enteredAt||phase==='linked')return;
+  if(phase==='lost'){
+    status('reconnecting','LINK LOST');field('Link lost','Reconnecting automatically. Your controls are paused.','RETRY');
+  }else{
+    status('reconnecting','RECONNECTING');field('Reconnecting','Re-establishing your arena link…');
   }
-  const ms=Math.min(10000,500*2**Math.min(retries-1,5))+Math.random()*150;
-  status('reconnecting','LINK LOST');
-  if(enteredAt)field('Link lost','Reconnecting automatically. Your controls are paused.','RETRY');
-  else setText(note,'Link interrupted. Retrying…');
-  clearTimeout(retryTimer);retryTimer=setTimeout(()=>{retryTimer=0;connect();},ms);
 }
-window.addEventListener('identitychange',()=>{
-  if(!joined)return;clearInput();controls.setEnabled(false);
-  if(ws){closeMode='identity';if(ws.readyState<WebSocket.CLOSING)ws.close();}
-  else {clearTimeout(retryTimer);retryTimer=0;connect();}
+function receive(nextWelcome,frame,now){
+  if(welcome!==nextWelcome){
+    clearWorld();welcome=nextWelcome;id=welcome.id;map=welcome.map;cfg=welcome.config||{};
+    stage.setMap(map);
+  }
+  reception=now;latest=frame;if(frame.config)cfg=frame.config;
+  trackState(frame,now);
+}
+function transmit(neutral=false,now=performance.now()){
+  const active=stateName==='ready'&&!document.hidden&&!worldLost&&tank?.alive&&!neutral;
+  const local=tanks.get(id), visual=local?{x:local.x,y:local.y,aim:local.aim,alive:local.alive}:tank;
+  link.send(active?controls.sample(visual):{mx:0,my:0,aim:defined(tank?.aim,0),fire:false},now,neutral);
+}
+function neutral(){clearInput();transmit(true);}
+window.addEventListener('blur',neutral);
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)neutral();else{clearInput();link.resumeAudio();}
 });
-window.addEventListener('pagehide',()=>{joined=false;clearInput();clearTimeout(retryTimer);openDeadline=0;ws?.close();});
-window.addEventListener('pageshow',e=>{if(e.persisted&&!joined&&stage&&!worldLost){if(enteredAt){joined=true;if(!ws)connect();}else if(!ws)begin();else joined=true;}});
-window.addEventListener('online',()=>{if(joined&&!ws){clearTimeout(retryTimer);retryTimer=0;connect();}});
-window.addEventListener('blur',()=>{clearInput();transmit(true);});
-document.addEventListener('visibilitychange',()=>{clearInput();if(document.hidden)transmit(true);else if(wantsSound&&joined)void audio.unlock();});
-function transmit(neutral=false, now=performance.now()) {
-  if(!ws||ws.readyState!==WebSocket.OPEN||!joined)return;
-  if(!welcomed||ws.bufferedAmount>16384||now-lastSent<34)return;
-  const isActive=stateName==='ready'&&!document.hidden&&!worldLost&&tank?.alive&&!neutral;
-  const local=tanks.get(id);
-  const visualTank=local?{x:local.x,y:local.y,aim:local.aim,alive:local.alive}:tank;
-  const next=isActive?controls.sample(visualTank):{mx:0,my:0,aim:defined(tank?.aim,0),fire:false};
-  ws.send(JSON.stringify({type:'input',seq:++seq,...next}));lastSent=now;
-}
-function pulse(){
-  const now=performance.now();
-  // A blocked or backgrounded main thread can resume its timer before
-  // dispatching queued WebSocket messages. Let those messages catch up before
-  // treating their stale JS timestamp as a network outage.
-  if(now-lastPulse>1000)resumeGraceUntil=now+2000;
-  lastPulse=now;
-  if(!joined||!ws||ws.readyState>=WebSocket.CLOSING)return;
-  if(now>=resumeGraceUntil&&((openDeadline&&now>=openDeadline)||(welcomed&&now-lastInbound>7900))){
-    ws.close();return;
-  }
-  transmit(false,now);
-}
-setInterval(pulse,50);
 
 function scan(now){
   if(!mc||!map||!latest||now-lastScout<105)return;
@@ -362,7 +250,7 @@ function updateScene(now,dt){
     t.pivot.position.set(t.x,0,t.y);t.root.rotation.y=Math.PI*.5-t.a;t.turret.rotation.y=t.a-t.aim;
     t.shield.visible=(p.shieldUntil||0)>latest.now+Math.max(0,now-reception);
     t.kick*=Math.exp(-dt*17);if(t.barrel)t.barrel.position.z=t.barrelZ-t.kick;
-    if(p.alive&&now-t.lastDust>88&&dt>0&&Math.hypot(t.x-ox,t.y-oz)/dt>1.4){
+    if(!stage.compact&&!motionReduced&&p.alive&&now-t.lastDust>88&&dt>0&&Math.hypot(t.x-ox,t.y-oz)/dt>1.4){
       const age=now-t.lastDust;t.lastDust=now;
       if(age<2400) fx.emit('dust',t.x-Math.cos(t.a)*1.04,t.y-Math.sin(t.a)*1.04,{reduced:motionReduced});
     }
@@ -375,7 +263,7 @@ function updateScene(now,dt){
 }
 function animate(now){
   requestAnimationFrame(animate);
-  if(!stage||worldLost||document.hidden)return;
+  if(!tank||worldLost||document.hidden)return;
   const dt=Math.min(.055,(now-(lastFrame||now))/1000);lastFrame=now;
   const local=tanks.get(id);
   const visualTank=local?{x:local.x,y:local.y,aim:local.aim,alive:local.alive}:tank;
@@ -386,6 +274,16 @@ function animate(now){
   if(input?.fire||level>.1)controlsTimer=0;
   $('field-controls-hint').hidden=!(controlsTimer>now&&tank?.alive&&stateName==='ready');
   audio.motor(document.hidden?0:level);
-  if(enteredAt||preview.length)stage.draw(dt,visualTank,!enteredAt,motionReduced?0:vibration);;
+  if(enteredAt||link.live()){
+    stage.draw(dt,visualTank,motionReduced?0:vibration,now);
+    if(stateName!=='ready'&&link.live())markReady(performance.now());
+  }
 }
-if(stage){begin();requestAnimationFrame(animate);}
+requestAnimationFrame(animate);
+return {
+  phase:setPhase,state:receive,neutral,
+  motion(value){accountReduced=value;updateMotion();},
+  pulse(now){transmit(false,now);},
+  dropped(){clearInput();controls.setEnabled(false);},
+};
+}
