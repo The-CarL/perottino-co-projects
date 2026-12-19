@@ -94,7 +94,11 @@ existing public DNS name, or treat it as evidence that the game works.
 exactly one healthy registered target, then probes TLS, `/`, `/healthz`, wrong
 Origin rejection, two clients sharing the same authoritative state, input ACK,
 and reconnect. Before DNS it uses the ALB only for connect resolution; public
-hostname and SNI are still verified. `publish` rechecks live state and uses
+hostname and SNI are still verified. It also checks guest/admin account
+boundaries and a deliberately invalid synthetic sign-in (DynamoDB rate-limit
+write and Secrets Manager read before Cognito rejects). This is not a
+successful account login, verification email or password recovery test.
+`publish` rechecks live state and uses
 Route 53 `CREATE` for the exact unused CNAME; it waits for INSYNC, DNS
 resolution, and another full public probe. Confirm actual browser play and
 account journeys independently (including sign-out, recovery and saved
@@ -138,12 +142,26 @@ charges.
 
 ## Monitoring and cost
 
+The deployed read-only fallback is `./infra/observe.py "$inventory" --minutes
+10`, together with the HTTPS/WSS probe. It reports desired/running/pending,
+target health, digest, latest scrubbed telemetry, window peaks and count of
+identity critical markers (never raw log lines). No telemetry samples during
+smoke are expected. After production rollout, missing samples can also mean
+ingestion lag or process failure; investigate alongside service/target state.
+
 `infra/monitor.sh create` accepts exact ALB, target group and optional ECS
 cluster/service ARNs, plus the verified release SHA. It checks their ownership
 and creates uniquely tagged alarms for no healthy targets, ALB and target 5xx,
 and sustained ECS CPU. `status` is read-only. Add only a verified owned SNS
-topic with a confirmed subscriber if active paging is needed; without a topic
-these are pull-only CloudWatch alarms, not a paging claim. Use `/ecs/<name>`
+topic with a confirmed subscriber if active paging is needed. **Not currently
+provisioned:** `cloudwatch:DescribeAlarms` was denied for the direct WorkerRole
+caller in us-east-1, including the exact generated no-healthy-targets
+MetricAlarm name (`...-mon-app-de0029b6cbac-iron-v1-1748c5d17391bd83-no-healthy-targets`).
+`cloudwatch:GetMetricStatistics` and `cloudwatch:GetMetricData` were also
+denied for exact ALB/TG HealthyHostCount reads. Do not create unverified
+alarms, claim paging or assume a data point was zero. No alternate role was
+assumed; direct logs, service/target and public probe work as a fallback.
+Use `/ecs/<name>`
 (14-day retention) for redacted `iron-health` entries: aggregate humans/bots,
 capacity, tick duration/p95, missed ticks, joins/messages, combat kills, stats/
 server errors and p95 event-loop delay. Observe Fargate CPU/memory and ALB
@@ -154,7 +172,19 @@ account secrets in evidence.
 
 Indicative idle cost (us-east-1 public on-demand rates, 730 hours/month, before
 free tiers/credits): task ~$9.01; ALB hours ~$16.43; two ALB and one task public
-IPv4 ~$10.95; four standard alarms ~$0.40 = **~$36.79/month baseline**. Add
+IPv4 ~$10.95 = **~$36.39/month baseline**. Four standard alarms would add
+~$0.40/month if enabled. Add
 measured ALB LCUs (~$0.008/LCU-hour), ECR storage, logs, data transfer, DNS
 queries and the Identity lead's usage charges. This is not a bill or a measured
 load estimate. No NAT, multi-task or dedicated host cost in this topology.
+
+## Infrastructure proof (not a customer release)
+
+2026-12-19 UTC: role-less smoke revision `:1`, source
+`3da600819a6d2c03c9c7a7cd53719ce86310e614`, image digest
+`sha256:c4009e0f1e72b40ad1cda90e72b9fdf235e81b8a708494811f2fd1b30cca22b6`.
+An immutable re-build produced the same digest. ECS reported 1 running
+task, 0 pending, matching digest and 1 healthy ALB target. Verified Amazon
+certificate via owned ALB with exact game hostname and SNI; `/healthz`
+returned smoke revision and `/` returned explicit 503. No public game DNS
+record was created for smoke.

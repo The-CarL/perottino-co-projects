@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import struct
@@ -39,15 +40,36 @@ def tls(address):
         raise
 
 
-def get(address, path):
+def request(address, path, *, method='GET', body=None, headers=None):
     conn = http.client.HTTPSConnection(HOST, timeout=8, context=trust_context())
     conn.sock = tls(address)
     try:
-        conn.request('GET', path)
+        conn.request(method, path, body=body, headers=headers or {})
         response = conn.getresponse()
         return response.status, response.read(2_000_001)
     finally:
         conn.close()
+
+
+def get(address, path):
+    return request(address, path)
+
+
+def identity_probe(address):
+    status, raw = get(address, '/api/account')
+    assert status == 200
+    account = json.loads(raw)
+    assert account.get('available') is True and account.get('account') is None, 'Guest identity endpoint not ready'
+    assert get(address, '/api/admin')[0] == 401, 'Guest unexpectedly granted admin access'
+    # No account is created; .invalid cannot receive mail. The controlled
+    # unauthorized response traverses the DynamoDB rate write, secret load
+    # and Cognito authentication. No request body or credentials are printed.
+    login = json.dumps({'email': f'iron-probe-{secrets.token_hex(8)}@example.invalid',
+                        'password': secrets.token_urlsafe(32)})
+    status, raw = request(address, '/api/account/login', method='POST',
+                          headers={'Origin': ORIGIN, 'Content-Type': 'application/json'}, body=login)
+    assert status == 401 and 'Could not sign in' in json.loads(raw).get('error', ''), f'Identity dependency probe expected invalid login (401), got {status}'
+    print('Identity: configured guest path; guest admin denied; synthetic invalid login reached DynamoDB and Cognito')
 
 
 class WS:
@@ -143,6 +165,7 @@ def probe(revision, *, via=None, smoke=False):
         return
     assert health.get('mode') != 'smoke' and root_status == 200 and b'Iron Meridian' in root, 'Expected real game page'
     print(f'TLS/health/game HTTP {revision}: PASS')
+    identity_probe(address)
     WS(address, origin='https://example.invalid', reject=True)
     with WS(address) as a, WS(address) as b:
         a_welcome = a.receive(lambda f: f.get('type') == 'welcome')

@@ -22,7 +22,7 @@ const store = createDynamoStore(table, cfg);
 const UserPoolId = env.IRON_IDENTITY_POOL_ID;
 const cleanup = [];
 const issuedKeys = new Set();
-let stage = 'preflight', server, identity, health;
+let stage = 'preflight', server, identity, application, health;
 const own = (tags) => {
   const expected = JSON.parse(process.env.PEROTTINO_PROJECT_AWS_TAGS ?? '{}');
   assert.ok(Object.keys(expected).length >= 5, 'Base project ownership tags missing');
@@ -53,7 +53,7 @@ function makeClient(base, initialCookie, cookies = issuedKeys) {
   let cookie = initialCookie;
   return {
     cookie: () => cookie,
-    async request(path, { method = 'GET', data, sentOrigin = origin } = {}) {
+    async request(path, { method = 'GET', data, sentOrigin = base } = {}) {
       const response = await fetch(`${base}${path}`, { method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}), ...(method === 'GET' ? {} : { Origin: sentOrigin }) },
         body: data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(20_000) });
       const setCookie = response.headers.get('set-cookie');
@@ -70,9 +70,9 @@ const act = (client, endpoint, data = {}) => client.request(`/api/account/${endp
 const patch = (client, endpoint, data, sentOrigin) => client.request(endpoint, { method: 'PATCH', data, sentOrigin });
 const profile = (client) => client.request('/api/account');
 
-async function observeGame(a, expectedName, expectedSkin) {
+async function observeGame(base, a, expectedName, expectedSkin) {
   const { default: WebSocket } = await import('ws');
-  const ws = new WebSocket(origin.replace(/^https:/, 'wss:') + '/play', { headers: { Origin: origin, Cookie: a.cookie() }, handshakeTimeout: 4500 });
+  const ws = new WebSocket(base.replace(/^http/, 'ws') + '/play', { headers: { Origin: base, Cookie: a.cookie() }, handshakeTimeout: 4500 });
   let timer;
   const joined = new Promise((resolve, reject) => {
     let id;
@@ -87,7 +87,7 @@ async function observeGame(a, expectedName, expectedSkin) {
   try {
     await joined;
     // Play briefly, shorter than the periodic 12s flush. Logout must drain accepted progress.
-    await delay(2400);
+    await delay(3300);
     stage = 'logout drains short match';
     const closed = once(ws, 'close');
     const loggedOut = requireStatus(await act(a, 'logout'), 200);
@@ -100,6 +100,8 @@ async function observeGame(a, expectedName, expectedSkin) {
 
 try {
   const local = process.argv.includes('--local-aws');
+  const integratedLocal = process.argv.includes('--app-loopback');
+  if (local && integratedLocal) throw Error('Select only one loopback transport');
   if (![process.env.IRON_IDENTITY_SYNTHETICS, process.env.PEROTTINO_PROJECT_AWS_SCOPE].every(Boolean) || process.env.IRON_IDENTITY_SYNTHETICS !== 'approved') throw Error('Explicit IRON_IDENTITY_SYNTHETICS=approved and worker ownership environment required');
   // Reconcile immutable deployment identifiers and ownership before test account writes.
   const [desc, tableTags, poolTags, smTags] = await Promise.all([
@@ -112,14 +114,23 @@ try {
   assert.ok(smTags.ARN === env.IRON_IDENTITY_CLIENT_SECRET_ARN);
   own(map(tableTags.Tags)); own(poolTags.Tags); own(map(smTags.Tags));
   let base = origin;
-  if (local) {
+  if (local || integratedLocal) {
     Object.assign(process.env, env);
     delete process.env.IRON_IDENTITY_ADMIN_SUB;
-    identity = await createIdentity({ origin, defaults, status: () => ({}) });
-    server = createServer(async (req, res) => { if (!await identity.handle(req, res)) res.writeHead(404).end(); });
+    delete process.env.IRON_IDENTITY_TRUST_ALB;
+    server = createServer(async (req, res) => { if (!await identity?.handle(req, res)) res.writeHead(404).end(); });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    base = `http://127.0.0.1:${server.address().port}`;
+    const port = server.address().port;
+    base = `http://127.0.0.1:${port}`;
+    if (integratedLocal) {
+      await new Promise((resolve) => server.close(resolve));
+      server = undefined;
+      const { createApplication } = await import('../app.mjs');
+      application = await createApplication({ origin: base, revision: 'development', telemetry: false });
+      application.server.listen(port, '127.0.0.1');
+      await once(application.server, 'listening');
+    } else identity = await createIdentity({ origin: base, defaults, status: () => ({}) });
   } else {
     stage = 'verify public revision and account assets';
     for (const path of ['/healthz', '/', '/account.mjs', '/account.css']) {
@@ -190,7 +201,7 @@ try {
     requireStatus(await act(a, 'logout'), 200);
   } else {
     stage = 'verified WebSocket appearance and retained progress';
-    await observeGame(a, change.name, change.skin);
+    await observeGame(base, a, change.name, change.skin);
   }
   stage = 'old cookie rejected and persisted data survives new login';
   assert.equal(requireStatus(await profile(replay), 200).data.account, null);
@@ -203,15 +214,15 @@ try {
   await act(a, 'logout');
   await act(b, 'logout');
   if (!local && process.argv.includes('--browser')) {
-    stage = 'public Chromium in-game account UI';
+    stage = 'Chromium in-game account UI';
     const { verifyBrowserAccount } = await import('./identity-browser.mjs');
-    await verifyBrowserAccount({ origin, user: ua, issuedKeys });
+    await verifyBrowserAccount({ origin: base, user: ua, issuedKeys });
   }
   stage = 'complete';
 } catch (err) {
   // Do not print SDK request payloads, cookies, passwords or test identities on failure.
   const safe = err?.message?.match(/^Expected HTTP \d+, got \d+$|^Persisted play progress missing$|^Authenticated battlefield state did not arrive$|^Socket did not fence promptly$/)?.[0];
-  console.error(JSON.stringify({ result: 'failed', stage, class: err.name, safe, awsStatus: err.$metadata?.httpStatusCode }));
+  console.error(JSON.stringify({ result: 'failed', stage, browserStep: err.browserStep, class: err.name, safe, awsStatus: err.$metadata?.httpStatusCode }));
   process.exitCode = 1;
 } finally {
   let failures = 0;
@@ -223,6 +234,7 @@ try {
   }
   if (identity) identity.close();
   if (server) await new Promise((resolve) => server.close(resolve));
+  if (application) await application.close();
   if (failures) { console.error(JSON.stringify({ cleanupFailures: failures })); process.exitCode = 1; }
-  if (stage === 'complete' && !failures) console.log(JSON.stringify({ result: 'pass', revision: health?.revision ?? 'loopback runtime using live AWS adapters', temporaryUsersRemoved: cleanup.length, syntheticUserMailSent: 0 }));
+  if (stage === 'complete' && !failures) console.log(JSON.stringify({ result: 'pass', revision: health?.revision ?? 'loopback runtime using live AWS adapters', integratedApplication: Boolean(health || application), browser: process.argv.includes('--browser'), temporaryUsersRemoved: cleanup.length, syntheticUserMailSent: 0 }));
 }
