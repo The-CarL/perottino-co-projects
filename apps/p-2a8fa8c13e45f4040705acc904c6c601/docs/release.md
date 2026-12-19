@@ -33,12 +33,13 @@ revision, not its capability coverage.
 - The original spawns shared world state but generally did not share a
   camera view. The first-arrival correction (`2db503d`, `b834d4f`) has
   positive model coverage (320 sampled fresh pairs each with zero and eight
-  bots; both projected views, clear ground line of sight). Controlled
-  loopback Chromium tests passed individual desktop and emulated-touch
-  hits on a real second guest. These are not simultaneous physical-device
-  acceptance. See [independent QA](qa.md) for the test matrix and partial
-  results. Cold start on a constrained software renderer has been slow;
-  receiving a snapshot does not imply usable rendered play.
+  bots; both projected views, clear ground line of sight). In a controlled
+  loopback run, an ordinary WebSocket peer saw the Chromium touch browser
+  drive and shoot. A separate two-client protocol test passed damage, KO,
+  respawn and subsequent movement. Neither result substitutes for actual
+  simultaneous browser combat. See [independent QA](qa.md) for the test
+  matrix and partial results. Cold start on a constrained software renderer
+  has been slow; receiving a snapshot does not imply usable rendered play.
 - Identity fixtures passed recovery and session invalidation, and a live
   bot count change from zero to three on two existing connections. The
   production founder pin stays absent until verified enrollment. No
