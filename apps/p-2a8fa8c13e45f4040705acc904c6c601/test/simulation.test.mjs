@@ -283,32 +283,27 @@ test('delayed first arrivals fall back to ordinary clearance when the lone tank 
   assert.equal(late.alive, true);
 });
 
-test('quiet entry grace covers an idle second-device delay but ends before moving, firing, or PvP', () => {
-  for (const action of [{ mx: 1 }, { fire: true }, null]) {
+test('solo grace covers an idle second-device delay and ends on move, fire or timeout', () => {
+  for (const action of [{ mx: 1 }, { fire: true }]) {
     const world = worldAt(empty, { botCount: 2 });
     const a = world.add('first');
     assert.ok(a.arrivalGraceUntil > 8000);
     step(world, 3 * TICK_RATE);
     assert.equal(a.hp, world.config.maxHp);
     assert.ok([...world.players.values()].filter((p) => p.bot).every((p) => p.target !== a.id));
-    if (action) {
-      world.input(a.id, parseInput(frame(1, action)));
-      world.step();
-    } else {
-      const b = world.add('second');
-      assert.ok(b.shieldUntil - world.time <= 1100 + 1e-7);
-      assert.equal(b.arrivalGraceUntil, 0);
-    }
+    world.input(a.id, parseInput(frame(1, action)));
+    world.step();
     assert.equal(a.arrivalGraceUntil, 0);
     assert.ok(a.shieldUntil <= world.time);
   }
   const timeLimit = worldAt(empty, { botCount: 2 });
   const idle = timeLimit.add('idle');
   step(timeLimit, 12 * TICK_RATE + 1);
+  assert.ok(idle.arrivalGraceUntil <= timeLimit.time);
   assert.ok(idle.shieldUntil <= timeLimit.time);
 });
 
-test('an idle first player can still meet a second device eight seconds later in an active stock world', () => {
+test('a staggered quiet pair survives the observed 12.5s paint delay in the stock arena', () => {
   for (let seed = 1; seed <= 12; seed++) {
     let state = seed;
     const random = () => ((state = Math.imul(state, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
@@ -321,12 +316,121 @@ test('an idle first player can still meet a second device eight seconds later in
     assert.equal(a.y, y);
     assert.ok(a.alive);
     const b = world.add('portrait');
+    const pairedAt = world.time;
+    const bx = b.x, by = b.y;
     assert.equal(b.arrivalPaired, true, `No delayed rendezvous for seed ${seed}`);
     assert.equal(firstWall(a.x, a.y, b.x, b.y, world.map), Infinity);
     assert.ok(Math.abs(a.x - b.x) <= 6);
     assert.ok(Math.hypot(a.x - b.x, a.y - b.y) <= 12 + 1e-7);
-    assert.equal(a.arrivalGraceUntil, 0);
+    assert.equal(a.arrivalGraceUntil, b.arrivalGraceUntil);
+    assert.ok(a.arrivalGraceUntil <= pairedAt + 18000);
+    // Real clients send neutral commands while drawing. Those aren't actions.
+    for (let second = 1; second <= 13; second++) {
+      world.input(a.id, parseInput(frame(second)));
+      world.input(b.id, parseInput(frame(second)));
+      step(world, TICK_RATE);
+    }
+    assert.equal(a.hp, world.config.maxHp);
+    assert.equal(b.hp, world.config.maxHp);
+    assert.equal(a.deaths + b.deaths, 0);
+    assert.deepEqual([a.x, a.y, b.x, b.y], [x, y, bx, by]);
+    assert.ok(a.shieldUntil <= world.time && b.shieldUntil <= world.time);
+    step(world, 5 * TICK_RATE + 1);
+    assert.ok(a.arrivalGraceUntil <= world.time && b.arrivalGraceUntil <= world.time);
   }
+});
+
+test('paired grace drops on action, does not protect against people, and cannot be regained', () => {
+  const world = worldAt(empty, { botCount: 2 });
+  const a = world.add('first'), b = world.add('second');
+  const bot = world.players.get('b1');
+  const aimAt = (from, to) => Math.atan2(to.y - from.y, to.x - from.x);
+  assert.ok(a.arrivalGraceUntil > world.time && b.arrivalGraceUntil > world.time);
+  step(world, 2 * TICK_RATE); // Only the bot grace remains.
+  const hp = a.hp;
+  const fireBotFromPartner = () => {
+    const { x, y } = bot;
+    bot.x = b.x; bot.y = b.y;
+    // Use the known clear lane, without putting both shooters at its muzzle.
+    b.alive = false;
+    bot.aim = aimAt(bot, a);
+    bot.nextFire = world.time;
+    world.shots.length = 0;
+    world.fire(bot);
+    bot.x = x; bot.y = y;
+    for (let i = 0; i < 20; i++) world.advanceShots();
+    b.alive = true;
+  };
+  fireBotFromPartner();
+  assert.equal(a.hp, hp, 'ambient rounds do not damage the idle tank');
+
+  world.shots.length = 0;
+  world.input(b.id, parseInput(frame(1, { fire: true, aim: aimAt(b, a) })));
+  world.step();
+  for (let i = 0; i < 20; i++) world.advanceShots();
+  assert.equal(b.arrivalGraceUntil, 0);
+  assert.ok(a.arrivalGraceUntil > world.time);
+  assert.equal(a.hp, hp - world.config.damage, 'ordinary PvP damage hits the idle tank');
+
+  world.input(a.id, parseInput(frame(1, { mx: 1 })));
+  world.step();
+  assert.equal(a.arrivalGraceUntil, 0);
+  fireBotFromPartner();
+  assert.equal(a.hp, hp - 2 * world.config.damage, 'ambient rounds hit after movement');
+
+  const active = worldAt(empty, { botCount: 2 });
+  const early = active.add('already-active');
+  active.input(early.id, parseInput(frame(1, { fire: true })));
+  // A join can arrive before the simulation applies that accepted action.
+  const late = active.add('second');
+  assert.equal(late.arrivalPaired, true);
+  assert.equal(early.arrivalGraceUntil, 0);
+  assert.equal(late.arrivalGraceUntil, 0);
+});
+
+test('quiet pair grace ends on third arrival or partner exit and never applies on respawn', () => {
+  for (const transition of ['join', 'leave', 'respawn']) {
+    const world = worldAt(empty, { botCount: 2 });
+    const a = world.add('first'), b = world.add('second');
+    assert.ok(a.arrivalGraceUntil > world.time && b.arrivalGraceUntil > world.time);
+    if (transition === 'join') {
+      const c = world.add('third');
+      assert.equal(c.arrivalGraceUntil, 0);
+      assert.equal(b.arrivalGraceUntil, 0);
+    } else if (transition === 'leave') {
+      world.remove(b.id);
+    } else {
+      a.alive = false;
+      a.respawnAt = world.time;
+      world.step();
+      assert.equal(a.alive, true);
+      assert.ok(a.shieldUntil > world.time);
+    }
+    assert.equal(a.arrivalGraceUntil, 0, transition);
+  }
+});
+
+test('reloading both guests cannot immediately renew grace in the empty room', () => {
+  const world = worldAt(empty, { botCount: 2 });
+  const a = world.add('first'), b = world.add('second');
+  assert.ok(a.arrivalGraceUntil > world.time && b.arrivalGraceUntil > world.time);
+  world.remove(a.id);
+  const replacement = world.add('single-rejoin');
+  assert.equal(replacement.arrivalPaired, false);
+  assert.equal(replacement.arrivalGraceUntil, 0);
+  world.remove(b.id);
+  world.remove(replacement.id);
+
+  const c = world.add('both-rejoin-first'), d = world.add('both-rejoin-second');
+  assert.equal(d.arrivalPaired, true, 'normal rendezvous is available during the cooldown');
+  assert.equal(c.arrivalGraceUntil, 0);
+  assert.equal(d.arrivalGraceUntil, 0);
+  step(world, 10 * TICK_RATE);
+  world.remove(c.id);
+  world.remove(d.id);
+  step(world, 20 * TICK_RATE + 1);
+  const next = world.add('fresh-cohort');
+  assert.ok(next.arrivalGraceUntil > world.time, 'cooldown does not permanently disable new cohorts');
 });
 
 test('real WebSockets share one room, receive per-connection acknowledgements, and see live config', async (t) => {
