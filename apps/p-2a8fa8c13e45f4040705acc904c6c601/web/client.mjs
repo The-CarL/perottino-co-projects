@@ -15,9 +15,9 @@ const putStored=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
 const defined=(n,def)=>Number.isFinite(n)?n:def;
 let wantsSound=getStored('iron-sound','on')!=='off', accountReduced=false, audioUnlocked=false;
 let stage, controls, fx, id=null, map=null, ws=null, joined=false, welcomed=false, latest=null, reception=0;
-let retries=0, retryTimer=0, openTimer=0, closeMode='', seq=0, stateName='standby', tank=null, input=null;
+let retries=0, retryTimer=0, openDeadline=0, closeMode='', seq=0, stateName='standby', tank=null, input=null;
 let lastFrame=0, lastInbound=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
-let lastSent=-Infinity;
+let lastSent=-Infinity, lastPulse=performance.now(), resumeGraceUntil=0;
 let cfg={}, vibration=0, worldLost=false, motionReduced=false, controlsTimer=0;
 const tanks=new Map(), shots=new Map(), eventIds=new Set(), events=[], preview=[];
 const hpBar=$('health-bar').firstElementChild, weapon=$('weapon');
@@ -67,6 +67,11 @@ function clearInput(){controls?.clear();input=null;audio.motor(0);}
 function showLobbyError(text, unavailable=false) {
   brief.hidden=false;deploy.hidden=false;deploy.disabled=unavailable;
   setText(deploy.querySelector('span'),unavailable?'WEBGL REQUIRED':'RETRY DEPLOYMENT');setText(note,text);
+  // The scenic fallback is for offline/error state only. First-load shader
+  // compilation must not compete with an in-progress connection.
+  if(!unavailable)requestAnimationFrame(()=>{
+    if(!joined&&!enteredAt&&!worldLost&&!preview.length){makePreview();stage.invalidate();}
+  });
 }
 try {
   stage=createStage($('world'));fx=createEffects(stage.scene);
@@ -218,13 +223,14 @@ function playEvent(e,now){
 
 function begin(){
   if(!stage||worldLost||joined)return;
+  removePreview();
   joined=true;retries=0;deploy.hidden=true;setText(note,'Establishing arena link');
   connect();
 }
 deploy.addEventListener('click',begin);
 $('field-action').addEventListener('click',()=>{clearTimeout(retryTimer);retryTimer=0;if(!ws&&joined)connect();});
 function markReady(now){
-  clearTimeout(openTimer);retries=0;status('ready','LINK LIVE');brief.hidden=true;
+  retries=0;status('ready','LINK LIVE');brief.hidden=true;
   $('lobby-coords').parentElement.hidden=true;removePreview();hud.hidden=false;
   $('touch-controls').hidden=false;arena.classList.add('is-live');arena.tabIndex=0;field();
   controls.setEnabled(!!tank?.alive);
@@ -242,8 +248,7 @@ function connect(){
   const address=new URL('/play',location.href);address.protocol=location.protocol==='https:'?'wss:':'ws:';
   let sock;
   try {sock=new WebSocket(address);} catch {scheduleRetry();return;}
-  ws=sock;closeMode='';
-  openTimer=setTimeout(()=>{if(ws===sock&&stateName!=='ready')sock.close();},6600);
+  ws=sock;closeMode='';openDeadline=performance.now()+6600;
   sock.addEventListener('message',e=>{
     if(ws!==sock||sock.readyState!==WebSocket.OPEN||!joined)return;
     let f;try{f=JSON.parse(e.data);}catch{return;}
@@ -254,14 +259,14 @@ function connect(){
     }
     if(f.type==='state'&&welcomed&&Number.isFinite(f.now)&&Array.isArray(f.players)&&Array.isArray(f.shots)) {
       if(!f.players.some(p=>p?.id===id))return;
-      lastInbound=now;reception=now;latest=f;if(f.config)cfg=f.config;
+      lastInbound=now;openDeadline=0;reception=now;latest=f;if(f.config)cfg=f.config;
       trackState(f,now);
       if(stateName!=='ready'&&!worldLost)markReady(now);
     }
   });
   sock.addEventListener('error',()=>{if(ws===sock&&sock.readyState===WebSocket.OPEN)sock.close();});
   sock.addEventListener('close',()=>{
-    if(ws!==sock)return;ws=null;clearTimeout(openTimer);clearInput();controls.setEnabled(false);
+    if(ws!==sock)return;ws=null;openDeadline=0;clearInput();controls.setEnabled(false);
     if(!joined)return;
     if(closeMode==='identity'){connect();return;}
     scheduleRetry();
@@ -283,15 +288,13 @@ window.addEventListener('identitychange',()=>{
   if(ws){closeMode='identity';if(ws.readyState<WebSocket.CLOSING)ws.close();}
   else {clearTimeout(retryTimer);retryTimer=0;connect();}
 });
-window.addEventListener('pagehide',()=>{joined=false;clearInput();clearTimeout(retryTimer);clearTimeout(openTimer);ws?.close();});
+window.addEventListener('pagehide',()=>{joined=false;clearInput();clearTimeout(retryTimer);openDeadline=0;ws?.close();});
 window.addEventListener('pageshow',e=>{if(e.persisted&&!joined&&stage&&!worldLost){if(enteredAt){joined=true;if(!ws)connect();}else if(!ws)begin();else joined=true;}});
 window.addEventListener('online',()=>{if(joined&&!ws){clearTimeout(retryTimer);retryTimer=0;connect();}});
 window.addEventListener('blur',()=>{clearInput();transmit(true);});
 document.addEventListener('visibilitychange',()=>{clearInput();if(document.hidden)transmit(true);else if(wantsSound&&joined)void audio.unlock();});
-function transmit(neutral=false) {
+function transmit(neutral=false, now=performance.now()) {
   if(!ws||ws.readyState!==WebSocket.OPEN||!joined)return;
-  const now=performance.now();
-  if(now-lastInbound>7900){ws.close();return;}
   if(!welcomed||ws.bufferedAmount>16384||now-lastSent<34)return;
   const isActive=stateName==='ready'&&!document.hidden&&!worldLost&&tank?.alive&&!neutral;
   const local=tanks.get(id);
@@ -299,7 +302,20 @@ function transmit(neutral=false) {
   const next=isActive?controls.sample(visualTank):{mx:0,my:0,aim:defined(tank?.aim,0),fire:false};
   ws.send(JSON.stringify({type:'input',seq:++seq,...next}));lastSent=now;
 }
-setInterval(transmit,50);
+function pulse(){
+  const now=performance.now();
+  // A blocked or backgrounded main thread can resume its timer before
+  // dispatching queued WebSocket messages. Let those messages catch up before
+  // treating their stale JS timestamp as a network outage.
+  if(now-lastPulse>1000)resumeGraceUntil=now+2000;
+  lastPulse=now;
+  if(!joined||!ws||ws.readyState>=WebSocket.CLOSING)return;
+  if(now>=resumeGraceUntil&&((openDeadline&&now>=openDeadline)||(welcomed&&now-lastInbound>7900))){
+    ws.close();return;
+  }
+  transmit(false,now);
+}
+setInterval(pulse,50);
 
 function scan(now){
   if(!mc||!map||!latest||now-lastScout<105)return;
@@ -372,10 +388,4 @@ function animate(now){
   audio.motor(document.hidden?0:level);
   if(enteredAt||preview.length)stage.draw(dt,visualTank,!enteredAt,motionReduced?0:vibration);;
 }
-if(stage){
-  begin();
-  // On slow/unavailable links the scenic preview can load while retries run;
-  // the typical fast path renders the authoritative field directly.
-  setTimeout(()=>{if(!enteredAt&&!welcomed&&!worldLost){makePreview();stage.invalidate();}},960);
-  requestAnimationFrame(animate);
-}
+if(stage){begin();requestAnimationFrame(animate);}
