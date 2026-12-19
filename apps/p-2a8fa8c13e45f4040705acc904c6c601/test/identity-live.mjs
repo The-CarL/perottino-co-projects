@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { once } from 'node:events';
-import { CognitoIdentityProviderClient, AdminCreateUserCommand, AdminSetUserPasswordCommand, AdminDeleteUserCommand, ListTagsForResourceCommand as CognitoTagsCommand } from '@aws-sdk/client-cognito-identity-provider';
+import { CognitoIdentityProviderClient, AdminCreateUserCommand, AdminSetUserPasswordCommand, AdminDeleteUserCommand, AdminGetUserCommand, ListTagsForResourceCommand as CognitoTagsCommand } from '@aws-sdk/client-cognito-identity-provider';
 import { DynamoDBClient, DescribeTableCommand, ListTagsOfResourceCommand as TableTagsCommand } from '@aws-sdk/client-dynamodb';
 import { SecretsManagerClient, DescribeSecretCommand } from '@aws-sdk/client-secrets-manager';
 import deployment from '../identity/deployment.json' with { type: 'json' };
@@ -55,7 +55,7 @@ function makeClient(base, initialCookie, cookies = issuedKeys) {
     cookie: () => cookie,
     async request(path, { method = 'GET', data, sentOrigin = base } = {}) {
       const response = await fetch(`${base}${path}`, { method, headers: { ...(cookie ? { Cookie: cookie } : {}), ...(data ? { 'Content-Type': 'application/json' } : {}), ...(method === 'GET' ? {} : { Origin: sentOrigin }) },
-        body: data ? JSON.stringify(data) : undefined, signal: AbortSignal.timeout(20_000) });
+        body: data ? JSON.stringify(data) : undefined, redirect: 'error', signal: AbortSignal.timeout(20_000) });
       const setCookie = response.headers.get('set-cookie');
       if (setCookie) {
         cookie = setCookie.split(';', 1)[0];
@@ -101,8 +101,13 @@ async function observeGame(base, a, expectedName, expectedSkin) {
 try {
   const local = process.argv.includes('--local-aws');
   const integratedLocal = process.argv.includes('--app-loopback');
+  const expectedRelease = process.env.IRON_IDENTITY_EXPECTED_RELEASE ?? '';
   if (local && integratedLocal) throw Error('Select only one loopback transport');
   if (![process.env.IRON_IDENTITY_SYNTHETICS, process.env.PEROTTINO_PROJECT_AWS_SCOPE].every(Boolean) || process.env.IRON_IDENTITY_SYNTHETICS !== 'approved') throw Error('Explicit IRON_IDENTITY_SYNTHETICS=approved and worker ownership environment required');
+  if (!local && !integratedLocal && !/^[a-f0-9]{40}$/.test(expectedRelease)) {
+    stage = 'public probe requires exact expected release';
+    throw Error('Missing deployed release');
+  }
   // Reconcile immutable deployment identifiers and ownership before test account writes.
   const [desc, tableTags, poolTags, smTags] = await Promise.all([
     db.send(new DescribeTableCommand({ TableName: table })),
@@ -134,17 +139,16 @@ try {
   } else {
     stage = 'verify public revision and account assets';
     for (const path of ['/healthz', '/', '/account.mjs', '/account.css']) {
-      const response = requireStatus(await fetch(`${origin}${path}`, { signal: AbortSignal.timeout(8000) }), 200);
+      const response = requireStatus(await fetch(`${origin}${path}`, { redirect: 'error', signal: AbortSignal.timeout(8000) }), 200);
       if (path === '/healthz') {
         health = await response.json();
         assert.equal(health.ok, true);
-        assert.match(health.revision, /^[a-f0-9]{40}$/);
-        if (process.env.IRON_IDENTITY_EXPECTED_RELEASE) assert.equal(health.revision, process.env.IRON_IDENTITY_EXPECTED_RELEASE);
+        assert.equal(health.revision, expectedRelease);
       } else await response.arrayBuffer();
     }
   }
   stage = 'anonymous account and admin boundary';
-  const a = makeClient(base), b = makeClient(base), guest = makeClient(base);
+  const a = makeClient(base), b = makeClient(base), secondDevice = makeClient(base), guest = makeClient(base);
   const empty = requireStatus(await profile(guest), 200);
   assert.equal(empty.data.available, true); assert.equal(empty.data.account, null); assert.equal(empty.cache, 'no-store');
   requireStatus(await guest.request('/api/admin'), 401);
@@ -161,6 +165,8 @@ try {
   assert.deepEqual(signed.data.account.career, { rank: 'Cadet', points: 0, next: { rank: 'Field Pilot', points: 30 } });
   assert.ok(!Object.hasOwn(signed.data.account, 'sessionKey') && !Object.hasOwn(signed.data.account, 'email'));
   const other = requireStatus(await act(b, 'login', credentials(ub)), 200).data.account;
+  assert.equal(requireStatus(await act(secondDevice, 'login', credentials(ua)), 200).data.account.id, ua.id);
+  assert.ok(secondDevice.cookie() && secondDevice.cookie() !== a.cookie());
   requireStatus(await a.request('/api/admin'), 403);
   requireStatus(await patch(a, '/api/admin/config', { revision: 0, config: { botCount: 0 } }), 403);
   stage = 'protected customization and account isolation';
@@ -204,17 +210,19 @@ try {
     stage = 'verified WebSocket appearance and retained progress';
     await observeGame(base, a, change.name, change.skin);
   }
-  stage = 'old cookie rejected and persisted data survives new login';
+  stage = 'only the logged-out cookie is revoked and progress survives re-entry';
   assert.equal(requireStatus(await profile(replay), 200).data.account, null);
   requireStatus(await replay.request('/api/admin'), 401);
+  const stillSignedIn = requireStatus(await profile(secondDevice), 200).data.account;
+  assert.equal(stillSignedIn.id, ua.id);
+  assert.equal(stillSignedIn.skin, change.skin);
   const relogged = requireStatus(await act(a, 'login', credentials(ua)), 200).data.account;
   assert.deepEqual(relogged.preferences, change.preferences);
   assert.equal(relogged.skin, change.skin);
   assert.ok(relogged.progress.seconds >= (local ? 1 : 2), 'Persisted play progress missing');
   assert.equal(relogged.career.points, relogged.progress.kills * 5 + Math.floor(relogged.progress.seconds / 60));
   if (local) assert.ok(relogged.achievements.find(({ id }) => id === 'on-target').earned);
-  await act(a, 'logout');
-  await act(b, 'logout');
+  for (const client of [a, b, secondDevice]) requireStatus(await act(client, 'logout'), 200);
   if (!local && process.argv.includes('--browser')) {
     stage = 'Chromium in-game account UI';
     const { verifyBrowserAccount } = await import('./identity-browser.mjs');
@@ -227,16 +235,31 @@ try {
   console.error(JSON.stringify({ result: 'failed', stage, browserStep: err.browserStep, class: err.name, safe, awsStatus: err.$metadata?.httpStatusCode }));
   process.exitCode = 1;
 } finally {
-  let failures = 0;
-  for (const key of issuedKeys) try { await store.remove(key); } catch { failures++; }
+  let failures = 0, removed = 0, rowsVerifiedAbsent = 0;
   for (const item of cleanup) {
-    if (item.id) try { await store.remove(`USER#${item.id}`); } catch { failures++; }
-    try { await idp.send(new AdminDeleteUserCommand({ UserPoolId, Username: item.username })); }
-    catch (err) { if (err.name !== 'UserNotFoundException') failures++; }
+    const params = { UserPoolId, Username: item.username };
+    try {
+      try { await idp.send(new AdminDeleteUserCommand(params)); }
+      catch (err) { if (err.name !== 'UserNotFoundException') throw err; }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { await idp.send(new AdminGetUserCommand(params)); }
+        catch (err) { if (err.name === 'UserNotFoundException') { removed++; break; } throw err; }
+        if (attempt === 2) throw Error('Synthetic user still exists');
+        await delay(250 * (attempt + 1));
+      }
+    } catch { failures++; }
+  }
+  const keys = [...issuedKeys, ...cleanup.filter(({ id }) => id).map(({ id }) => `USER#${id}`)];
+  for (const key of keys) {
+    try {
+      await store.remove(key);
+      assert.equal(await store.get(key), undefined);
+      rowsVerifiedAbsent++;
+    } catch { failures++; }
   }
   if (identity) identity.close();
   if (server) await new Promise((resolve) => server.close(resolve));
   if (application) await application.close();
   if (failures) { console.error(JSON.stringify({ cleanupFailures: failures })); process.exitCode = 1; }
-  if (stage === 'complete' && !failures) console.log(JSON.stringify({ result: 'pass', revision: health?.revision ?? 'loopback runtime using live AWS adapters', integratedApplication: Boolean(health || application), browser: process.argv.includes('--browser'), temporaryUsersRemoved: cleanup.length, syntheticUserMailSent: 0 }));
+  if (stage === 'complete' && !failures) console.log(JSON.stringify({ result: 'pass', revision: health?.revision ?? 'loopback runtime using live AWS adapters', integratedApplication: Boolean(health || application), browser: process.argv.includes('--browser'), exactDeviceLogout: true, temporaryUsersVerifiedAbsent: removed, syntheticRowsVerifiedAbsent: rowsVerifiedAbsent, syntheticUserMailSent: 0 }));
 }

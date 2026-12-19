@@ -41,13 +41,16 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
   const page = await context.newPage();
   let step = 'open game account panel';
   page.setDefaultTimeout(8500);
-  async function rememberSession() {
-    for (const entry of await context.cookies(origin)) {
-      if (entry.name === '__Host-iron-session') {
-        issuedKeys.add(`SESSION#${digest(entry.value)}`);
-        assert.equal(entry.httpOnly && entry.secure && entry.sameSite === 'Strict', true);
-      }
+  const hostname = new URL(origin).hostname;
+  const sessionCookies = async () => (await context.cookies())
+    .filter((entry) => entry.name === '__Host-iron-session' && entry.domain === hostname);
+  async function rememberSession({ required = false } = {}) {
+    const cookies = await sessionCookies();
+    for (const entry of cookies) {
+      issuedKeys.add(`SESSION#${digest(entry.value)}`);
+      assert.equal(entry.httpOnly && entry.secure && entry.sameSite === 'Strict' && entry.path === '/', true);
     }
+    if (required) assert.equal(cookies.length, 1, 'Expected one private browser session cookie');
   }
   try {
     await page.addInitScript(() => {
@@ -64,7 +67,7 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
     step = 'sign in and verify the private cookie';
     await login(form, user.email, user.password);
     await form.heading('Your account');
-    await rememberSession();
+    await rememberSession({ required: true });
     assert.equal(await form.button('Live operations').count(), 0);
     await form.dialog.getByRole('heading', { name: 'Career rank', exact: true }).waitFor();
     step = 'customize and recycle the game session';
@@ -83,7 +86,7 @@ export async function verifyBrowserAccount({ origin, user, issuedKeys }) {
     step = 'sign out and clear the browser cookie';
     await form.button('Sign out').click();
     await form.heading('Sign in');
-    assert.equal((await context.cookies(origin)).some((cookie) => cookie.name === '__Host-iron-session'), false);
+    assert.equal((await sessionCookies()).length, 0);
     assert.ok(await page.evaluate(() => window.__testIdentityTransitions >= 1));
   } catch (error) {
     // Keep the browser runner from echoing locator action detail (which can include credential inputs).
