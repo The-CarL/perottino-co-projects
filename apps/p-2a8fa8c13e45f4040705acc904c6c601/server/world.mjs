@@ -13,6 +13,7 @@ const SHOT_RADIUS = 0.19;
 const SHOT_LIFETIME = 3000;
 const SHIELD_MS = 1100;
 const ARRIVAL_WINDOW_MS = 60000;
+const IDLE_ARRIVAL_GRACE_MS = 12000;
 const BOTS = [
   'Rivet', 'Cinder', 'Vesper', 'Switchback', 'Silt', 'Anvil', 'Glint', 'Rook',
   'Junction', 'Quarry', 'Volt', 'Rime', 'Sable', 'Dune', 'Forge', 'Flint',
@@ -104,11 +105,15 @@ export class Battlefield {
       x: this.map.width / 2, y: this.map.height / 2, a: 0, aim: 0,
       vx: 0, vy: 0, hp: 0, alive: false, kills: 0, deaths: 0,
       respawnAt: this.time, shieldUntil: 0, nextFire: this.time,
-      firstSpawnAt: -Infinity, arrivalPaired: false,
+      firstSpawnAt: -Infinity, arrivalPaired: false, arrivalGraceUntil: 0,
       input: zero, inputAt: -Infinity, ack: 0, playedTicks: 0,
       thinkAt: 0, goal: null, target: null, course: 0, strafe: 1,
     };
     this.players.set(id, player);
+    if (!bot) {
+      // Never carry quiet entry protection into a human-vs-human encounter.
+      for (const other of this.players.values()) if (other !== player && !other.bot) this.endArrivalGrace(other);
+    }
     this.spawn(player);
     return player;
   }
@@ -137,6 +142,12 @@ export class Battlefield {
     if (this.events.length > 384) this.events.shift();
   }
 
+  endArrivalGrace(p) {
+    if (!p.arrivalGraceUntil) return;
+    p.arrivalGraceUntil = 0;
+    p.shieldUntil = Math.min(p.shieldUntil, p.firstSpawnAt + SHIELD_MS);
+  }
+
   spawn(p) {
     const enemies = [...this.players.values()].filter((other) => other !== p && other.alive);
     const first = !p.bot && p.firstSpawnAt === -Infinity;
@@ -147,6 +158,7 @@ export class Battlefield {
     let chosen = readyLone && botClearance(lone, bots, this.map)
       ? findArrival(arrivalCandidates(lone, this.map, TANK_RADIUS), bots, this.map, this.random) : null;
     const partner = chosen ? lone : null;
+    let quietAnchor = false;
     if (!chosen) {
       let score = -Infinity, anchorScore = -Infinity, anchor;
       for (const point of this.spawns) {
@@ -163,7 +175,10 @@ export class Battlefield {
         // Avoid spawn traps, without placing new players miles from the action.
         const value = Math.min(nearest, p.bot ? 28 : 22) - exposed * 1.25 + this.random() * 8;
         if (value > score) { chosen = point; score = value; }
-        if (first && humans.length === 0 && value > anchorScore && botClearance(point, bots, this.map)) {
+        // Give the first quiet entrant a little more breathing room instead
+        // of treating every unoccupied point beyond 22 units as equally safe.
+        const anchorValue = value + Math.min(nearest, 54) * 1.2;
+        if (first && humans.length === 0 && anchorValue > anchorScore && botClearance(point, bots, this.map)) {
           let options = this.arrivalAnchors.get(point);
           if (!options) {
             options = arrivalCandidates(point, this.map, TANK_RADIUS);
@@ -171,11 +186,12 @@ export class Battlefield {
           }
           if (options.some((next) => botClearance(next, bots, this.map))) {
             anchor = point;
-            anchorScore = value;
+            anchorScore = anchorValue;
           }
         }
       }
       chosen = anchor ?? chosen;
+      quietAnchor = Boolean(anchor) && bots.length > 0;
     }
     if (!chosen) { p.respawnAt = this.time + 500; return false; }
     if (first) p.firstSpawnAt = this.time;
@@ -191,7 +207,10 @@ export class Battlefield {
     p.hp = this.config.maxHp;
     p.alive = true;
     p.respawnAt = 0;
-    p.shieldUntil = this.time + SHIELD_MS;
+    // Let the idle first human open a second device without being farmed by
+    // ambient bots. Any movement/fire or another human arrival ends the grace.
+    p.arrivalGraceUntil = quietAnchor ? this.time + IDLE_ARRIVAL_GRACE_MS : 0;
+    p.shieldUntil = p.arrivalGraceUntil || this.time + SHIELD_MS;
     p.nextFire = this.time;
     p.thinkAt = this.time + this.random() * 260;
     p.goal = p.target = null;
@@ -206,7 +225,7 @@ export class Battlefield {
       let target = null;
       let score = Infinity;
       for (const other of this.players.values()) {
-        if (other === p || !other.alive) continue;
+        if (other === p || !other.alive || other.arrivalGraceUntil > this.time) continue;
         const d = dist(p, other);
         const value = d + ((d < 35 && firstWall(p.x, p.y, other.x, other.y, this.map) === Infinity) ? -9 : 0)
           + (other.id === p.target ? -6 : 0) + this.random() * 10;
@@ -367,6 +386,7 @@ export class Battlefield {
       const fresh = this.time - p.inputAt < STALE_INPUT_MS;
       const input = p.bot ? this.botInput(p) : fresh ? p.input : null;
       if (input) {
+        if (p.arrivalGraceUntil && (input.mx || input.my || input.fire)) this.endArrivalGrace(p);
         this.move(p, input);
         if (input.fire) this.fire(p);
       } else {
