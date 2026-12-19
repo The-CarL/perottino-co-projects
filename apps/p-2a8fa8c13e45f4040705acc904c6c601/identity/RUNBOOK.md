@@ -43,6 +43,20 @@ Profiles and server-recorded stats use immutable Cognito subject in the fixed po
 - Roll back the application to a verified compatible task revision with the same pool/client/table/secret, keeping the appropriate owner pin state. Do not roll back Cognito, rotate the HMAC key as a routine deploy step, delete users, or recreate persistent resources. Change a live setting by writing the previous values as a **new** revision via Live Ops, not by resetting/rewinding the backing row. Keep pool and table deletion protection. Use PITR restore under a **new** owned table only for incident recovery after authorization, confirming a migration/rollback plan and preserving source data.
 - Cost: no dedicated always-running compute for identity. One Secrets Manager secret (~$0.40/month plus calls; cached per task), low-volume DynamoDB on-demand/backup usage, and Cognito monthly active-user pricing after applicable free tier. Expect low single-digit USD/month for the identity slice at smoke/launch traffic, separate from ECS/ALB and subject to actual AWS usage. `COGNITO_DEFAULT` is limited-volume (AWS documents a 50/day built-in email quota); watch delivery and scope a verified SES sender/quota before a broader campaign. Do not assume email capacity scales with the host. Source: [Cognito quotas](https://docs.aws.amazon.com/cognito/latest/developerguide/quotas.html).
 
+### Recovery monitoring and recheck
+
+**No automated recovery alert or notification is installed or verified.** In `us-east-1`, direct worker `logs:DescribeMetricFilters` returned no filters on the tagged `/ecs/factory-6d6d0493-6c58-4d00-b712-6c5bfc59b42e-dev-r-work-iron-v1` log group. `logs:TestMetricFilter` (synthetic string only) and `cloudwatch:DescribeAlarms` (exact project alarm name) were denied. Put permissions were not tested. The manual check is not paging.
+
+1. From the app directory at the release with `infra/observe.py`, use Platform Reliability's verified deployment inventory. Run the read-only check before and after a recovery re-run or the release smoke:
+
+   ```bash
+   ./infra/observe.py "$inventory" --minutes 10
+   ```
+
+   Record the check timestamp, window, source SHA, ECS task definition, and `telemetry.identity_critical_markers`. Require the expected revision and `telemetry.availability=queried` to interpret the count. The count covers only current running task streams for that revision and bounded logs. Missing streams, ingestion lag, or a replaced task do not prove zero; recheck after ingestion, and ask Platform Reliability to query the exact owned previous stream if the incident spans a rollout. Do not export raw logs.
+2. If a customer hits recovery-pending, preserve the guard. Once the 30-second in-flight window has elapsed and dependencies are healthy, have the affected player request a **fresh** code and complete the reset themselves. If the failure recurs, hand off the redacted window and task revision to Identity and Platform Reliability; do not repeatedly send codes or delete the recovery guard.
+3. For an explicitly authorized controlled-mailbox recovery re-run, establish two sessions and saved progress first. After the reset, both old sessions and the previous password must fail; verify the new password signs back in with the same saved profile and progress. Keep codes, passwords and cookies in the private browser session. A no-mail release smoke can verify sign-in, progress and sign-out, but not this recovery journey.
+
 ## Repeatable verification
 
 From this app directory after `npm ci`:
