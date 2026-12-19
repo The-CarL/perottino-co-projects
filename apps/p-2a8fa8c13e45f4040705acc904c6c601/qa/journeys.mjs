@@ -11,7 +11,8 @@ import { connect } from './socket.mjs';
 const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
-  'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
+  'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'compact-desktop': { type: 'boolean' },
+  'reduced-motion': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' }, 'pause-fixture': { type: 'boolean' },
   'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' }, 'spawn-view': { type: 'boolean' },
 } });
 const require = createRequire(import.meta.url);
@@ -47,19 +48,21 @@ async function join(client) {
     actionAt = performance.now();
     await deploy.click({ timeout: 6_000 });
   }
-  const trace = await until('welcome and own authoritative state', () => {
+  const firstTrace = await until('welcome and own authoritative state', () => {
     const current = observer.current;
     return current?.welcome && current.self() && current;
   }, 25_000);
   const wireReadyMs = milestones.wireReadyMs = elapsed(start);
   client.onFirstState?.();
-  await until('connection UI ready after welcome and state', async () => {
+  const trace = await until('connection UI ready with a live authoritative socket', async () => {
     const status = await connection.getAttribute('data-state', { timeout: 2_000 }).catch(() => null);
     // Bound evidence to the app's fixed status tokens, not arbitrary page data.
     if (['standby', 'connecting', 'reconnecting', 'offline', 'ready'].includes(status)) milestones.lastUIStatus = status;
-    return status === 'ready';
+    const current = observer.current;
+    return status === 'ready' && current?.welcome && current.self() && current;
   }, 40_000);
   const readyMs = milestones.readyMs = elapsed(start);
+  milestones.retainedFirstSocketAtReady = trace === firstTrace;
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
   const viewport = await page.evaluate(() => ({ innerWidth, innerHeight, scrollWidth: document.documentElement.scrollWidth }));
@@ -73,6 +76,14 @@ async function join(client) {
   client.trace = trace;
   requireCheck(!values['zero-click'] || initial === 'automatic', 'Guest entry required a deploy action despite the zero-click release gate');
   return { joinActions: milestones.joinActions, wireReadyMs, readyMs, actionToReadyMs: actionAt ? elapsed(actionAt) : null, viewport, canvasSize, tickRate: trace.welcome.tickRate };
+}
+
+function socketSummary(observer) {
+  return {
+    opened: observer.sockets.length,
+    welcomed: observer.sockets.filter((trace) => trace.welcome).length,
+    closed: observer.sockets.filter((trace) => trace.closed).length,
+  };
 }
 
 function sameTick(left, right, filter, since = -Infinity) {
@@ -200,23 +211,30 @@ async function keyboardHelp(client) {
   const dialog = page.locator('#controls-dialog');
   requireCheck(await help.isVisible(), 'No visible controls help');
   requireCheck(await help.evaluate((el) => el.tabIndex >= 0), 'Controls help is not keyboard focusable');
-  await help.focus();
-  await page.keyboard.press('Enter');
-  await until('controls help opens from keyboard', () => dialog.isVisible(), 3_000);
+  const openFromKeyboard = async () => {
+    await help.focus();
+    await page.keyboard.press('Enter');
+    await until('controls help opens from keyboard', () => dialog.evaluate((el) => el.open), 5_000);
+  };
+  await openFromKeyboard();
   const before = performance.now();
   await page.keyboard.down('Space');
   try { await delay(240); } finally { await page.keyboard.up('Space'); }
   requireCheck(!after(trace.inputs, before).some((i) => i.fire === true), 'Game fires behind open controls dialog');
+  // Native dialog autofocus can select its close button. Space may therefore
+  // dismiss the dialog legitimately; reopen before separately testing Escape.
+  const spaceDismissed = !await dialog.evaluate((el) => el.open);
+  if (spaceDismissed) await openFromKeyboard();
   await dialog.evaluate((el) => {
     el.dataset.qaDidClose = 'no';
     el.addEventListener('close', () => { el.dataset.qaDidClose = 'yes'; }, { once: true });
   });
   await page.keyboard.press('Escape');
   await until('controls close event runs after Escape', async () => !await dialog.isVisible()
-    && await dialog.getAttribute('data-qa-did-close', { timeout: 750 }) === 'yes', 3_000);
+    && await dialog.getAttribute('data-qa-did-close', { timeout: 750 }).catch(() => null) === 'yes', 8_000);
   const returned = await help.evaluate((el) => document.activeElement === el);
   requireCheck(returned, 'Keyboard focus did not return to controls opener after dismissal');
-  return { openedByKeyboard: true, noFireBehindHelp: true, escapeCloses: true, focusRestored: true };
+  return { openedByKeyboard: true, noFireBehindHelp: true, spaceDismissed, escapeCloses: true, focusRestored: true };
 }
 
 async function auditGuestDom(client) {
@@ -252,6 +270,50 @@ async function reconnectFixture(desktop, mobile) {
   return { reconnectMs: elapsed(startedAt), freshSocket: true, unchangedPeerSawRejoin: true, trigger: 'Playwright loopback disconnect, not infrastructure failure' };
 }
 
+async function rendererPauseFixture(desktop, peer, observations) {
+  const { page, context, observer, trace } = desktop;
+  const peerTrace = peer.trace;
+  await until('independent ordinary socket stays in the same arena', () => (
+    !peerTrace.closed && peer.self?.alive && !!player(peerTrace.latest, trace.welcome.id)
+  ), 7_000);
+  const start = performance.now();
+  const priorServerTime = trace.latest.now;
+  const originalSockets = observer.sockets.length;
+  const peerTick = peerTrace.latest.tick;
+  const cdp = await context.newCDPSession(page);
+  try {
+    // Loopback only: hold the browser thread, never the server or its transport.
+    const output = await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const at = performance.now();
+        while (performance.now() - at < 8400) {}
+        return Math.round(performance.now() - at);
+      })()`,
+      timeout: 18_000, returnByValue: true,
+    });
+    observations.injectedPauseMs = output.result?.value ?? null;
+  } finally { await cdp.detach(); }
+  requireCheck(observations.injectedPauseMs >= 8_400, 'Controlled renderer pause did not reach its duration');
+  observations.originalSocketCount = originalSockets;
+  observations.independentPeerKeptReceiving = !peerTrace.closed
+    && peerTrace.states.filter(({ at }) => at > start).length >= 8 && peerTrace.latest.tick > peerTick;
+  requireCheck(observations.independentPeerKeptReceiving, 'Independent peer did not establish server continuity during the pause');
+  await until('browser processes fresh post-pause authoritative state or reopens the socket', () => (
+    trace.closed || observer.sockets.length !== originalSockets ||
+    trace.latest?.now > priorServerTime + observations.injectedPauseMs
+  ), 10_000);
+  observations.sockets = socketSummary(observer);
+  requireCheck(!trace.closed && observer.current === trace && observer.sockets.length === originalSockets,
+    'Browser discarded a healthy WebSocket during the renderer pause');
+  // Wait for browser polling after resumption; a newly received frame alone can
+  // predate the watchdog's next opportunity to run.
+  await delay(1_500);
+  observations.sockets = socketSummary(observer);
+  requireCheck(!trace.closed && observer.current === trace && observer.sockets.length === originalSockets,
+    'Browser discarded a healthy WebSocket just after resuming');
+  return { ...observations, retainedParticipant: true, retainedSocket: true };
+}
+
 async function checkInitialRenderedView(report, viewer, peer) {
   const wireJoinGapMs = Math.abs(viewer.trace.firstOwnStateServerMs - peer.trace.firstOwnStateServerMs);
   report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
@@ -282,6 +344,8 @@ async function run() {
   requireCheck(!values['spawn-view'] || values.local, 'The instrumented render witness requires a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
   requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
+  requireCheck(!values['pause-fixture'] || (values.local && values.profile === 'desktop' && !values['spawn-view']),
+    'Renderer pause fixture requires a dedicated loopback desktop with no render instrumentation');
   const report = await reportFor(target, 'browser', values.evidence);
   report.evidence.profile = values.profile;
   report.evidence.navigation = {};
@@ -291,18 +355,20 @@ async function run() {
     browser = await launch(target);
     report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
-    const profiles = [['desktop', { viewport: { width: 1366, height: 768 } }],
+    const profiles = [['desktop', { viewport: values['compact-desktop'] ? { width: 900, height: 620 } : { width: 1366, height: 768 } }],
       ['touch', { ...phone, ...(values['compact-touch'] ? { viewport: { width: 320, height: 568 } } : {}) }]];
     const clients = {};
     let failed = false;
     for (const [kind, profile] of profiles) {
       if (values.profile !== 'both' && values.profile !== kind) continue;
-      const context = await browser.newContext(profile);
+      const context = await browser.newContext({
+        ...profile, ...(values['reduced-motion'] ? { reducedMotion: 'reduce' } : {}),
+      });
       if (values['spawn-view']) await observeRenderedCamera(context);
       const page = await context.newPage();
       const milestones = report.evidence.navigation[kind] = {};
       const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
-      if (values['spawn-view'] && values.profile !== 'both') client.onFirstState = () => {
+      if ((values['spawn-view'] && values.profile !== 'both') || values['pause-fixture']) client.onFirstState = () => {
         protocolPeer = connect(target.origin);
       };
       if (values['disconnect-fixture'] && kind === 'desktop') await page.routeWebSocket('**/play', (route) => {
@@ -315,6 +381,7 @@ async function run() {
       await report.check(`${client.kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
       const { milestones } = client;
       milestones.assetAndScriptErrors = { ...client.observer.details };
+      milestones.socketsAtEndOfJoin = socketSummary(client.observer);
     };
     if (values['spawn-view']) await Promise.all(Object.values(clients).map(checkJoin));
     else for (const client of Object.values(clients)) await checkJoin(client);
@@ -340,7 +407,7 @@ async function run() {
     } else {
       report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
       const viewer = desktop ?? touch;
-      if (protocolPeer && viewer?.trace) {
+      if (values['spawn-view'] && protocolPeer && viewer?.trace) {
         report.evidence.spawnPeerKind = 'independent ordinary loopback WebSocket, not a second browser';
         const paired = await report.check('browser and ordinary WebSocket peer share authoritative world', async () => {
           await until('ordinary socket peer is live', () => protocolPeer.self?.alive, 7_000);
@@ -354,6 +421,13 @@ async function run() {
             : touchMoveAndFire(viewer, protocolPeer)).catch(() => { failed = true; });
         }
       }
+    }
+    if (values['pause-fixture']) {
+      if (desktop?.trace && protocolPeer) {
+        report.evidence.rendererPause = {};
+        await report.check('browser keeps healthy socket after controlled renderer pause', () =>
+          rendererPauseFixture(desktop, protocolPeer, report.evidence.rendererPause)).catch(() => { failed = true; });
+      } else report.skip('browser keeps healthy socket after controlled renderer pause', 'Requires healthy loopback desktop join');
     }
     if (desktop?.trace) {
       await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });

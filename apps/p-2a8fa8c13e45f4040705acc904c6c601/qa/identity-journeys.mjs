@@ -5,14 +5,14 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { memoryProvider, memoryStore } from './identity-fixture.mjs';
 import { connect } from './socket.mjs';
-import { humanSafeError, parseTarget, reportFor, requireCheck, until } from './support.mjs';
+import { humanSafeError, parseTarget, reportFor, requireCheck, until, verifyRevision } from './support.mjs';
 
 const { values } = parseArgs({ options: {
-  app: { type: 'string' }, port: { type: 'string', default: '8182' }, evidence: { type: 'boolean' },
+  app: { type: 'string' }, port: { type: 'string', default: '8182' }, revision: { type: 'string' }, evidence: { type: 'boolean' },
 } });
 const port = Number(values.port);
 requireCheck(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Supply a valid fixture port');
-const target = parseTarget({ origin: `http://127.0.0.1:${port}`, local: true });
+const target = parseTarget({ origin: `http://127.0.0.1:${port}`, local: true, revision: values.revision });
 const report = await reportFor({ ...target, mode: 'loopback app with in-memory identity adapters; no mail delivery' }, 'identity-fixture', values.evidence);
 const generated = () => randomBytes(24).toString('base64url');
 const owner = { email: `owner-${generated().toLowerCase()}@example.invalid`, password: generated() };
@@ -59,10 +59,11 @@ try {
   const { createApplication } = await import(appFile.href);
   const { createIdentityWithAdapters } = await import(new URL('./identity/index.mjs', appFile).href);
   const start = async () => {
-    app = await createApplication({ origin: target.origin, telemetry: false,
+    app = await createApplication({ origin: target.origin, revision: target.revision, telemetry: false,
       identityFactory: (options) => createIdentityWithAdapters({ ...options, defaults: { ...options.defaults, botCount: 0 }, store, provider, adminSub, ownerEmailHash, refreshMs: 0 }) });
     app.server.listen(port, '127.0.0.1');
     await once(app.server, 'listening');
+    await verifyRevision(target);
   };
   await start();
   await check('signup, denial before confirmation, resend, confirm and authorized admin selection (fixture)', async () => {
@@ -86,7 +87,7 @@ try {
       const before = (await getAccount(cookie)).value.account?.progress.shots;
       requireCheck(Number.isInteger(before), 'Could not read authenticated progress before logout');
       expect(await post('logout', {}, cookie), 200, 'Sign-out succeeds');
-      peer.close();
+      await until('server closes exact signed-out game connection without client cooperation', () => peer.trace.closed, 5_000);
       requireCheck((await getAccount(cookie)).value.account === null, 'Signed-out cookie remains active');
       loginPilot = await login(ordinary);
       requireCheck(loginPilot.account.name === 'QA Mechanic' && loginPilot.account.skin === 'ember'
@@ -96,7 +97,27 @@ try {
         return profile?.progress.shots > 0;
       }, 4_000);
       progressVerified = true;
-      return { savedNameSkinAndPreferences: true, signedOutCookieRejected: true, shotWasAlreadyFlushedBeforeLogout: before > 0, serverEarnedProgressRetained: true };
+      return { savedNameSkinAndPreferences: true, signedOutCookieRejected: true, signedOutSocketClosedByServer: true, shotWasAlreadyFlushedBeforeLogout: before > 0, serverEarnedProgressRetained: true };
+    });
+    await check('sign-out on an idle device preserves the same account playing on another device (fixture)', async () => {
+      peer?.close();
+      const playing = loginPilot;
+      const idle = await login(ordinary);
+      requireCheck(playing.cookie !== idle.cookie, 'Two sign-ins must create separate sessions');
+      peer = connect(target.origin, { cookie: playing.cookie });
+      await until('active device enters the live arena on the same account', () => (
+        peer.self?.name === 'QA Mechanic' && peer.self.alive
+      ), 5_000);
+      expect(await post('logout', {}, idle.cookie), 200, 'Sign-out on idle device succeeds');
+      requireCheck((await getAccount(idle.cookie)).value.account === null, 'Signed-out idle device is still authenticated');
+      requireCheck(Boolean((await getAccount(playing.cookie)).value.account), 'Logging out another session invalidated the active device session');
+      requireCheck(!peer.trace.closed && peer.send({ mx: 1 }), 'Active game socket was closed by idle device sign-out');
+      const sent = peer.trace.inputs.at(-1).frame.seq;
+      await until('active game socket still acks new inputs after other device signs out', () => (
+        !peer.trace.closed && peer.trace.latest?.ack === sent
+      ), 4_000);
+      peer.close();
+      return { idleSessionRevoked: true, activeSessionRetained: true, playingDeviceStillAcknowledgedInput: true };
     });
     await check('recovery preserves customization and invalidates former app session (fixture codes)', async () => {
       const email = ordinary.email;
