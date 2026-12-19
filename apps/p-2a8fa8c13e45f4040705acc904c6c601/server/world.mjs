@@ -59,6 +59,7 @@ export class Battlefield {
     this.epoch = epoch;
     this.onDelta = onDelta;
     this.tick = 0;
+    this.combatKills = 0;
     this.time = 0;
     this.players = new Map();
     this.shots = [];
@@ -305,6 +306,7 @@ export class Battlefield {
             target.deaths++;
             target.vx = target.vy = 0;
             p.kills++;
+            this.combatKills++;
             if (!p.bot) this.onDelta(p.id, 'kills');
             if (!target.bot) this.onDelta(target.id, 'deaths');
             this.event('explode', target.x, target.y, p, target, shot.a);

@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { STATUS_CODES } from 'node:http';
+import { isIP } from 'node:net';
 import { performance } from 'node:perf_hooks';
 import { WebSocket, WebSocketServer } from 'ws';
 import { map } from './arena.mjs';
@@ -7,6 +8,7 @@ import { Battlefield, gameConfig, parseInput, TICK_MS, TICK_RATE } from './world
 
 const MAX_CONNECTIONS = 24;
 const MAX_UPGRADES = 16;
+const MAX_PER_SOURCE = 4;
 const MAX_AUTH_IN_FLIGHT = 48;
 const MAX_STATS_WRITES = 48;
 const VERIFY_DEADLINE_MS = 1800;
@@ -17,6 +19,32 @@ const MAX_PAYLOAD = 768;
 const INPUT_RATE = 34; // Official clients send 20 Hz (at most 30), plus loss-of-focus neutral.
 const INPUT_BURST = 12;
 const WS_KEY = /^[+/0-9A-Za-z]{22}==$/;
+
+function canonicalAddress(value) {
+  if (typeof value !== 'string' || !value || value.length > 80 || value.includes('%')) return null;
+  // The optional ALB client-port mode uses 1.2.3.4:port or [IPv6]:port.
+  const address = value.match(/^\[([0-9a-f:.]+)\]:\d{1,5}$/i)?.[1]
+    ?? value.match(/^([\d.]+):\d{1,5}$/)?.[1] ?? value;
+  const version = isIP(address);
+  if (version === 4) return address;
+  if (version !== 6) return null;
+  const canonical = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+  // Native and mapped IPv4 from dual-stack sockets share one source bucket.
+  const mapped = canonical.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (!mapped) return canonical;
+  const hi = parseInt(mapped[1], 16);
+  const lo = parseInt(mapped[2], 16);
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+function connectionSource(req, socket, trustAlb) {
+  const forwarded = req.headers['x-forwarded-for'];
+  // Opt in only with ALB append mode and a target that *only* accepts ingress
+  // from that owned ALB. All earlier entries may be supplied by the visitor.
+  const appended = trustAlb && typeof forwarded === 'string' && req.headersDistinct?.['x-forwarded-for']?.length === 1
+    ? canonicalAddress(forwarded.slice(forwarded.lastIndexOf(',') + 1).trim()) : null;
+  return appended || canonicalAddress(socket.remoteAddress) || '(unknown)';
+}
 
 function reject(socket, code) {
   if (socket.destroyed || !socket.writable) return;
@@ -42,7 +70,7 @@ function withDeadline(promise, ms) {
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
 
-export function installGame({ server, origin, config, onStats, sessionFor }) {
+export function installGame({ server, origin, config, onStats, sessionFor, trustAlb = false }) {
   const boot = performance.now();
   const wss = new WebSocketServer({
     noServer: true, perMessageDeflate: false, autoPong: false, maxPayload: MAX_PAYLOAD,
@@ -52,6 +80,8 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
   const accounts = new Map();
   const upgrades = new Set();
   const finishing = new Set();
+  const sourceCounts = new Map();
+  const tickSamples = new Float64Array(256);
   let nextGuest = 0;
   let statsErrors = 0;
   let authInFlight = 0;
@@ -60,7 +90,10 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
   let shutdown;
   let liveConfig;
   let tickMs = 0;
+  let sampleCount = 0;
   let droppedTicks = 0;
+  let joins = 0;
+  let messages = 0;
 
   function readConfig() {
     try { liveConfig = gameConfig(config?.(), liveConfig); }
@@ -152,6 +185,7 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
   }
 
   function attach(ws, req, account) {
+    joins++;
     const id = `h${randomBytes(8).toString('hex')}`;
     const player = world.add(id, { name: account?.name || `Guest ${++nextGuest}`, skin: account?.skin });
     const now = performance.now();
@@ -175,6 +209,7 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
     });
     ws.on('message', (data, binary) => {
       if (peer.ended) return;
+      messages++;
       if (!consume(peer.inputBudget, performance.now())) {
         if (++peer.over >= 16) kick(peer, 1008, 'Input rate limit');
         return;
@@ -200,18 +235,25 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
       || req.headers['sec-websocket-version'] !== '13' || !WS_KEY.test(req.headers['sec-websocket-key'] || '')
       || req.headers['sec-websocket-protocol'] || head.length > 4096) { reject(socket, 400); return; }
     if (!origin || req.headers.origin !== origin) { reject(socket, 403); return; }
-    if (closed || peers.size + upgrades.size >= MAX_CONNECTIONS || upgrades.size >= MAX_UPGRADES) {
+    if (closed || wss.clients.size + upgrades.size >= MAX_CONNECTIONS || upgrades.size >= MAX_UPGRADES) {
       reject(socket, 503); return;
     }
+    const source = connectionSource(req, socket, trustAlb === true);
+    if ((sourceCounts.get(source) ?? 0) >= MAX_PER_SOURCE) { reject(socket, 429); return; }
+    sourceCounts.set(source, (sourceCounts.get(source) ?? 0) + 1);
     socket.pause();
     upgrades.add(socket);
-    const forget = () => upgrades.delete(socket);
+    const forget = () => {
+      upgrades.delete(socket);
+      const count = sourceCounts.get(source);
+      if (count === 1) sourceCounts.delete(source);
+      else if (count) sourceCounts.set(source, count - 1);
+    };
     socket.once('close', forget);
     // Verified membership is established only by the identity module. No
     // session (or a temporary lookup failure) still permits unscored play.
     verify(req).then((account) => {
       const pending = upgrades.delete(socket);
-      socket.removeListener('close', forget);
       if (!pending || closed || socket.destroyed || !socket.readable || !socket.writable) { socket.destroy(); return; }
       if (account && accounts.has(account.id)) { reject(socket, 409); return; }
       try {
@@ -258,7 +300,9 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
     }
     if ((world.tick - steps) % 2 + steps >= 2) publish();
     // Smooth active CPU time rather than cadence, which is always fixed 30 Hz.
-    tickMs += (performance.now() - start - tickMs) * 0.05;
+    const activeMs = performance.now() - start;
+    tickMs += (activeMs - tickMs) * 0.05;
+    tickSamples[sampleCount++ % tickSamples.length] = activeMs;
     timer = setTimeout(run, Math.max(1, Math.ceil(scheduled - performance.now())));
     timer.unref();
   }
@@ -281,10 +325,13 @@ export function installGame({ server, origin, config, onStats, sessionFor }) {
   authSweep.unref();
 
   function status() {
+    const recent = tickSamples.slice(0, Math.min(sampleCount, tickSamples.length)).sort();
+    const p95 = recent[Math.ceil(recent.length * 0.95) - 1] ?? 0;
     return {
-      humans: peers.size, bots: world.botCount, connections: peers.size, capacity: MAX_CONNECTIONS,
+      humans: peers.size, bots: world.botCount, players: world.players.size, connections: peers.size, capacity: MAX_CONNECTIONS,
       tick: world.tick, tickRate: TICK_RATE, tickMs: Math.round(tickMs * 1000) / 1000,
-      droppedTicks, uptime: Math.floor((performance.now() - boot) / 1000), statsErrors,
+      tickP95Ms: Math.round(p95 * 1000) / 1000, droppedTicks, uptime: Math.floor((performance.now() - boot) / 1000),
+      joins, messages, combatKills: world.combatKills, statsErrors,
     };
   }
 
