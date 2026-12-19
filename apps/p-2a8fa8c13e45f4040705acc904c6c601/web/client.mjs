@@ -8,7 +8,7 @@ import {createEffects} from '/effects.mjs';
 const $=id=>document.getElementById(id);
 const arena=$('arena'), deploy=$('deploy-button'), note=$('brief-note'), brief=$('brief'), hud=$('hud');
 const badge=$('connection'), badgeText=badge.querySelector('span'), message=$('field-message');
-const minimap=$('minimap'), mc=minimap.getContext('2d'), help=$('controls-dialog'), sound=$('sound-button');
+const minimap=$('minimap'), mc=minimap.getContext('2d'), help=$('controls-dialog'), helpButton=$('help-button'), sound=$('sound-button');
 const audio=createAudio(), motion=matchMedia('(prefers-reduced-motion:reduce)');
 const getStored=(key,fallback)=>{try{return localStorage.getItem(key) ?? fallback;}catch{return fallback;}};
 const putStored=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
@@ -53,9 +53,9 @@ document.addEventListener('iron:account',e=>{
   const prefs=e.detail?.account?.preferences;accountReduced=!!prefs?.reducedMotion;updateMotion();
   setSound(typeof prefs?.sound==='boolean'?prefs.sound:getStored('iron-sound','on')!=='off');
 });
-$('help-button').addEventListener('click',()=>{controls?.clear();help.showModal();});
+helpButton.addEventListener('click',()=>{controls?.clear();help.showModal();});
 $('account-button').addEventListener('click',()=>controls?.clear());
-help.addEventListener('close',()=>{if(joined)stage?.canvas.focus({preventScroll:true});});
+help.addEventListener('close',()=>helpButton.focus({preventScroll:true}));
 function status(name, text) {stateName=name;badge.dataset.state=name;setText(badgeText,text);}
 function field(title='',subtitle='',action=null) {
   message.hidden=!title;
@@ -71,7 +71,7 @@ function showLobbyError(text, unavailable=false) {
 try {
   stage=createStage($('world'));fx=createEffects(stage.scene);
   controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
-  stage.canvas.tabIndex=-1;updateMotion();
+  updateMotion();
   stage.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();worldLost=true;clearInput();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');if(joined)field('Graphics interrupted','Waiting for your browser to restore WebGL.');});
   stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate();if(joined&&welcomed&&latest&&ws?.readyState===WebSocket.OPEN)markReady(performance.now());else if(!joined)begin();});
 } catch(e) {
@@ -226,10 +226,12 @@ $('field-action').addEventListener('click',()=>{clearTimeout(retryTimer);retryTi
 function markReady(now){
   clearTimeout(openTimer);retries=0;status('ready','LINK LIVE');brief.hidden=true;
   $('lobby-coords').parentElement.hidden=true;removePreview();hud.hidden=false;
-  $('touch-controls').hidden=false;arena.classList.add('is-live');field();
+  $('touch-controls').hidden=false;arena.classList.add('is-live');arena.tabIndex=0;field();
   controls.setEnabled(!!tank?.alive);
   if(!enteredAt){enteredAt=now;controlsTimer=now+9000;audio.cue('ready',.79);}
-  if(!document.querySelector('dialog[open], [aria-modal="true"]'))stage.canvas.focus({preventScroll:true});
+  if(document.activeElement===document.body&&!document.querySelector('dialog[open], [aria-modal="true"]')){
+    arena.focus({preventScroll:true});
+  }
 }
 function connect(){
   if(!joined||ws)return;
