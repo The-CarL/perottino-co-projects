@@ -13,6 +13,7 @@ import time
 
 from probe import probe
 from provision import ALB_ATTRIBUTES, APP, HOST, ORIGIN, PORT, REGION, Deployment, aws, check_tags, env, operation_lock, tags
+import workload_role
 
 IDENTITY_KEYS = {'IRON_IDENTITY_POOL_ID', 'IRON_IDENTITY_CLIENT_ID', 'IRON_IDENTITY_CLIENT_SECRET_ARN',
                  'IRON_IDENTITY_TABLE', 'IRON_IDENTITY_TRUST_ALB'}
@@ -144,7 +145,7 @@ def release_record(d, arn):
     return r
 
 
-def register(d, commit, image, mode, config_path, grant_path):
+def register(d, commit, image, mode, config_path, grant_path, use_owned_role=False):
     s = d.state
     assert re.fullmatch('[0-9a-f]{40}', commit), 'Use exact Git commit'
     assert re.fullmatch(re.escape(s['repository']) + r'@sha256:[0-9a-f]{64}', image), 'Use exact digest in recorded ECR repository'
@@ -162,15 +163,18 @@ def register(d, commit, image, mode, config_path, grant_path):
     assert detail['imageDigest'] == image.split('@', 1)[1]
     assert config_path if mode == 'production' else not config_path, 'Production requires Identity config; smoke never attaches it'
     assert not grant_path or mode == 'production', 'Smoke never assigns founder access'
+    assert not use_owned_role or mode == 'production', 'Smoke never attaches the Identity role'
     identity = read_config(d, config_path, grant_path) if config_path else {}
     execution = env('ECS_EXECUTION_ROLE_ARN')
     workload = env('ECS_TASK_ROLE_ARN') if identity else None
-    for role in filter(None, [execution, workload]):
-        assert role.startswith(f'arn:aws:iam::{s["account"]}:role/factory/{env("AWS_SCOPE")}/work/')
     variables = {'NODE_ENV': 'production', 'PORT': str(PORT), 'PUBLIC_ORIGIN': ORIGIN, 'RELEASE_SHA': commit, **identity}
     if identity:
         confirm_bindings(s)
         variables['IRON_TRUST_ALB'] = '1'
+    if use_owned_role:
+        workload = workload_role.ensure(d, commit, identity)
+    for role in filter(None, [execution, workload]):
+        assert role.startswith(f'arn:aws:iam::{s["account"]}:role/factory/{env("AWS_SCOPE")}/work/')
     log_tags = aws('logs', 'list-tags-log-group', {'logGroupName': s['logs']})['tags']
     assert s['logs'] == '/ecs/' + s['name']
     check_tags([{'Key': k, 'Value': v} for k, v in log_tags.items()], 'logs')
@@ -189,7 +193,7 @@ def register(d, commit, image, mode, config_path, grant_path):
     arn = aws('ecs', 'register-task-definition', task, query='taskDefinition.taskDefinitionArn')
     records = s.get('releases', {}).copy()
     records[arn] = {'commit': commit, 'image': image, 'mode': mode, 'registered_at': utc_now(),
-                    'admin_grant_configured': bool(grant_path)}
+                    'admin_grant_configured': bool(grant_path), 'owned_identity_role': workload if use_owned_role else None}
     d.save('releases', records)
     print(f'task_definition={arn}')
 
@@ -203,7 +207,13 @@ def verify_revision(s, arn, r):
     t = td['task']
     assert m['iron:commit'] == r['commit'] and m['iron:mode'] == r['mode']
     assert t['arn'] == arn and t['status'] == 'ACTIVE' and t['execution'] == env('ECS_EXECUTION_ROLE_ARN')
-    assert t['role'] == (env('ECS_TASK_ROLE_ARN') if r['mode'] == 'production' else None)
+    expected_role = env('ECS_TASK_ROLE_ARN') if r['mode'] == 'production' else None
+    if r.get('owned_identity_role'):
+        definition = s['identity_workload_role']
+        assert r['mode'] == 'production' and definition['arn'] == r['owned_identity_role']
+        workload_role.verify(s, definition)
+        expected_role = definition['arn']
+    assert t['role'] == expected_role
     box, = t['containers']
     assert box == {'image': r['image'], 'command': ['/app/app.mjs'], 'entryPoint': ['node']}
 
@@ -410,6 +420,8 @@ def main():
     reg.add_argument('--mode', choices=['smoke', 'production'], required=True)
     reg.add_argument('--config')
     reg.add_argument('--verified-admin-grant', help='Optional private manifest after Identity verifies the founder account')
+    reg.add_argument('--use-owned-identity-role', action='store_true',
+                     help='Provision/use the inventoried tagged application task role instead of the supplied ECS task role')
     for cmd in ['deploy', 'publish']:
         action = sub.add_parser(cmd)
         action.add_argument('task_definition')
@@ -418,7 +430,7 @@ def main():
     with operation_lock(args.inventory) as inventory:
         d = Deployment(inventory)
         if args.command == 'register':
-            register(d, args.commit, args.image, args.mode, args.config, args.verified_admin_grant)
+            register(d, args.commit, args.image, args.mode, args.config, args.verified_admin_grant, args.use_owned_identity_role)
         elif args.command == 'deploy':
             switch(d, args.task_definition)
         elif args.command == 'publish':

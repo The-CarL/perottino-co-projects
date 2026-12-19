@@ -51,6 +51,18 @@ launch; no user is granted founder privileges by deployment. The release
 script checks the owned Identity dependencies and enables `IRON_TRUST_ALB=1`
 only after verifying the private ingress and XFF settings.
 
+When the supplied ECS task role cannot access an already verified, owned
+Iron Meridian secret, `register --use-owned-identity-role` explicitly creates
+or reuses this app's separate ECS workload role. It uses the project's IAM
+path, boundary, managed runtime policy and `perottino:application=iron-meridian`
+tag, with ECS-only trust restricted to the source account and region. It does
+not change the supplied role, the secret or the user directory. On every
+deployment verify the exact IAM role ID, trust, tags, boundary and policies
+against the ledger; run the same dependency probe on the newly launched task.
+Once verified, keep this flag on registrations intended to use the same role.
+After a partial create or attach, reconcile AWS against the saved role ID
+before retrying. Do not delete the role while any task or rollback needs it.
+
 If the Identity lead later hands off a verified founder-to-Cognito subject
 binding (not a match on email, browser input, or display name), keep it in a
 0600 file outside the repo with `pool_id`, `owner_subject` and
@@ -145,10 +157,12 @@ charges.
 
 The deployed read-only fallback is `./infra/observe.py "$inventory" --minutes
 10`, together with the HTTPS/WSS probe. It reports desired/running/pending,
-target health, digest, latest scrubbed telemetry, window peaks and count of
-identity critical markers (never raw log lines). No telemetry samples during
-smoke are expected. After production rollout, missing samples can also mean
-ingestion lag or process failure; investigate alongside service/target state.
+target health, digest, latest scrubbed telemetry, window peaks and counts of
+identity critical markers and dependency warnings (never raw log lines). The
+query uses the current task stream, not previous revisions or diagnostic
+tasks. No telemetry samples during smoke are expected. After production
+rollout, missing samples can also mean ingestion lag or process failure;
+investigate alongside service/target state.
 
 `infra/monitor.sh create` accepts exact ALB, target group and optional ECS
 cluster/service ARNs, plus the verified release SHA. It checks their ownership
