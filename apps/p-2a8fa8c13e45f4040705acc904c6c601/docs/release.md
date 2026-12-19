@@ -20,8 +20,12 @@ revision, not its capability coverage.
 - The 2026-12-19 `0a270ac` pre-DNS build passed exact-host TLS/WSS and
   guest isolation checks through the project ALB. It was **not approved for
   public use**: the workload was denied `secretsmanager:GetSecretValue`, so
-  login returned 503 instead of the expected invalid-credentials 401. An
-  unchanged game on a corrected role still requires a fresh probe.
+  login returned 503 instead of the expected invalid-credentials 401.
+  At 02:12 UTC, the same source on the dedicated application workload role
+  passed a fresh exact-host pre-DNS probe: expected login 401, guest
+  admin and foreign Origin denied, two guests in one world, and successful
+  guest reconnect. This proves the dependency path recovered, not that a
+  real user signed in through the public site.
 - On `0a270ac`, two own guest sessions with the normal eight bots on the
   ALB measured about 102 ms p95 input-to-authoritative-ack and 41 kB/s
   average decoded game snapshots per client during an 8-second sample.
