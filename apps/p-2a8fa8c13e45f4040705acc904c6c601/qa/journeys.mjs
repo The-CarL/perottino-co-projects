@@ -13,6 +13,7 @@ const { values } = parseArgs({ options: {
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
   'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'compact-desktop': { type: 'boolean' },
   'reduced-motion': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' }, 'pause-fixture': { type: 'boolean' },
+  'independent-browsers': { type: 'boolean' }, 'entry-only': { type: 'boolean' },
   'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' }, 'spawn-view': { type: 'boolean' },
 } });
 const require = createRequire(import.meta.url);
@@ -130,7 +131,11 @@ async function desktopMoveAndFire(desktop, mobile) {
     const before = trace.self();
     const start = performance.now();
     await page.keyboard.down(key);
-    try { await delay(460); } finally { await page.keyboard.up(key); }
+    let lifted;
+    try { await delay(460); } finally {
+      lifted = performance.now();
+      await page.keyboard.up(key);
+    }
     const moved = await until('peer snapshot of moving desktop guest', () => {
       const inputs = after(trace.inputs, start);
       if (!inputs.some(({ mx, my }) => Math.hypot(mx, my) > 0.5)) return;
@@ -140,7 +145,6 @@ async function desktopMoveAndFire(desktop, mobile) {
       }, start);
     }, 1_500).catch(() => null);
     if (!moved) continue;
-    const lifted = performance.now();
     await until('desktop sends neutral after key release', () => after(trace.inputs, lifted).some(neutral), 1_500);
     const canvas = await page.locator('#world canvas').boundingBox();
     requireCheck(canvas, 'No mouse aim surface');
@@ -187,6 +191,7 @@ async function touchMoveAndFire(mobile, desktop) {
       const before = trace.self();
       const start = performance.now();
       const movedPoint = point(left, 1, dirX * left.width * 0.34, dirY * left.height * 0.34);
+      let lifted;
       try {
         await dispatch('touchStart', [move]);
         await dispatch('touchMove', [movedPoint]);
@@ -195,8 +200,10 @@ async function touchMoveAndFire(mobile, desktop) {
         await delay(500);
         await dispatch('touchMove', [movedPoint, point(right, 2, right.width * 0.34, right.height * 0.12)]);
         await delay(680);
-      } finally { await dispatch('touchEnd', []); }
-      const lifted = performance.now();
+      } finally {
+        lifted = performance.now();
+        await dispatch('touchEnd', []);
+      }
       await until('touch release clears movement and fire', () => after(trace.inputs, lifted).some(neutral), 2_000);
       const inputs = after(trace.inputs, start);
       requireCheck(inputs.some((i) => Math.hypot(i.mx, i.my) > 0.35 && i.fire === true), 'Two independent touch contacts failed to move and fire together');
@@ -325,7 +332,23 @@ async function rendererPauseFixture(desktop, peer, observations) {
 
 async function checkInitialRenderedView(report, viewer, peer) {
   const wireJoinGapMs = Math.abs(viewer.trace.firstOwnStateServerMs - peer.trace.firstOwnStateServerMs);
+  const firstPairFrame = viewer.trace.firstOwnStateServerMs > peer.trace.firstOwnStateServerMs
+    ? viewer.trace.firstOwnState : peer.trace.firstOwnState;
+  const pose = (frame) => {
+    if (!frame) return null;
+    const own = player(frame, viewer.trace.welcome.id);
+    const other = player(frame, peer.trace.welcome.id);
+    if (!own || !other) return null;
+    return { gapUnits: Math.round(distance(own, other) * 10) / 10, viewerAlive: own.alive, peerAlive: other.alive,
+      viewerDeaths: own.deaths, peerDeaths: other.deaths };
+  };
   report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
+  report.evidence.preInputPairs ??= {};
+  report.evidence.preInputPairs[viewer.kind] = {
+    firstState: pose(firstPairFrame),
+    beforeViewSample: pose(viewer.trace.latest),
+    serverMsSincePair: firstPairFrame ? viewer.trace.latest.now - firstPairFrame.now : null,
+  };
   report.evidence.initialRenderedViews ??= {};
   const result = await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
     requireCheck(wireJoinGapMs < 60_000, 'Both clients did not arrive within the initial pairing window; inconclusive view sample');
@@ -350,6 +373,11 @@ async function checkInitialRenderedView(report, viewer, peer) {
 async function run() {
   const target = parseTarget(values);
   requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
+  const independentBrowsers = !!values['independent-browsers'];
+  const entryOnly = !!values['entry-only'];
+  requireCheck(!independentBrowsers || values.profile === 'both', '--independent-browsers requires both profiles');
+  requireCheck(!entryOnly || (!values['disconnect-fixture'] && !values['pause-fixture']),
+    '--entry-only cannot be combined with disruption fixtures');
   requireCheck(!values['spawn-view'] || values.local, 'The instrumented render witness requires a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
   requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
@@ -357,12 +385,20 @@ async function run() {
     'Renderer pause fixture requires a dedicated loopback desktop with no render instrumentation');
   const report = await reportFor(target, 'browser', values.evidence);
   report.evidence.profile = values.profile;
+  report.evidence.scope = entryOnly ? 'entry only; controls, cadence and accessibility not run' : 'guest browser journey';
+  report.evidence.browserTopology = independentBrowsers ? 'separate Chromium processes; automatic ANGLE'
+    : 'one Chromium process; forced SwiftShader';
+  report.evidence.concurrentNavigation = independentBrowsers || !!values['spawn-view'];
   report.evidence.navigation = {};
-  let browser, protocolPeer;
+  const browsers = [];
+  const openBrowser = async () => {
+    const browser = await launch(target, { automaticAngle: independentBrowsers });
+    browsers.push(browser);
+    return browser;
+  };
+  let protocolPeer;
   try {
     report.evidence.release = await report.check('target revision', () => verifyRevision(target));
-    browser = await launch(target);
-    report.evidence.chromium = browser.version();
     const { defaultBrowserType, ...phone } = devices['iPhone 13'];
     const compactPhone = { width: 320, height: 568 };
     const profiles = [['desktop', { viewport: values['compact-desktop'] ? { width: 900, height: 620 } : { width: 1366, height: 768 } }],
@@ -371,6 +407,8 @@ async function run() {
     let failed = false;
     for (const [kind, profile] of profiles) {
       if (values.profile !== 'both' && values.profile !== kind) continue;
+      const browser = independentBrowsers ? await openBrowser() : browsers[0] ?? await openBrowser();
+      report.evidence.chromium ??= browser.version();
       const context = await browser.newContext({
         ...profile, ...(values['reduced-motion'] ? { reducedMotion: 'reduce' } : {}),
       });
@@ -388,12 +426,12 @@ async function run() {
       clients[kind] = client;
     }
     const checkJoin = async (client) => {
-      await report.check(`${client.kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
+      await report.check(`${client.kind} guest entry and visible play canvas`, () => join(client)).catch(() => { failed = true; });
       const { milestones } = client;
       milestones.assetAndScriptErrors = { ...client.observer.details };
       milestones.socketsAtEndOfJoin = socketSummary(client.observer);
     };
-    if (values['spawn-view']) await Promise.all(Object.values(clients).map(checkJoin));
+    if (report.evidence.concurrentNavigation) await Promise.all(Object.values(clients).map(checkJoin));
     else for (const client of Object.values(clients)) await checkJoin(client);
     const { desktop, touch } = clients;
     if (desktop?.trace && touch?.trace) {
@@ -404,16 +442,18 @@ async function run() {
           if (!await checkInitialRenderedView(report, viewer, peer)) failed = true;
         }
       }
-      await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
-      await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
-      await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
-        await delay(2_500);
-        const a = summarizeTrace(desktop.trace, since);
-        const b = summarizeTrace(touch.trace, since);
-        requireCheck(a.arrivals.samples >= 10 && b.arrivals.samples >= 10 && a.invalidFrames === 0 && b.invalidFrames === 0, 'Too few valid snapshots or malformed snapshots observed');
-        requireCheck(a.inputToObservedAck.samples >= 3 && b.inputToObservedAck.samples >= 3, 'Too few exact input acknowledgements observed');
-        return { desktop: a, touch: b };
-      }).catch(() => { failed = true; });
+      if (!entryOnly) {
+        await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
+        await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
+        await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
+          await delay(2_500);
+          const a = summarizeTrace(desktop.trace, since);
+          const b = summarizeTrace(touch.trace, since);
+          requireCheck(a.arrivals.samples >= 10 && b.arrivals.samples >= 10 && a.invalidFrames === 0 && b.invalidFrames === 0, 'Too few valid snapshots or malformed snapshots observed');
+          requireCheck(a.inputToObservedAck.samples >= 3 && b.inputToObservedAck.samples >= 3, 'Too few exact input acknowledgements observed');
+          return { desktop: a, touch: b };
+        }).catch(() => { failed = true; });
+      } else report.skip('browser controls and acknowledgement cadence', 'Entry-only diagnostic');
     } else {
       report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
       const viewer = desktop ?? touch;
@@ -426,9 +466,9 @@ async function run() {
         if (!paired) failed = true;
         else {
           if (!await checkInitialRenderedView(report, viewer, protocolPeer)) failed = true;
-          await report.check(`${viewer.kind} browser input confirmed by ordinary WebSocket peer`, () => viewer === desktop
-            ? desktopMoveAndFire(viewer, protocolPeer)
-            : touchMoveAndFire(viewer, protocolPeer)).catch(() => { failed = true; });
+          if (!entryOnly) await report.check(`${viewer.kind} browser input confirmed by ordinary WebSocket peer`, () =>
+            viewer === desktop ? desktopMoveAndFire(viewer, protocolPeer) : touchMoveAndFire(viewer, protocolPeer))
+            .catch(() => { failed = true; });
         }
       }
     }
@@ -439,10 +479,10 @@ async function run() {
           rendererPauseFixture(desktop, protocolPeer, report.evidence.rendererPause)).catch(() => { failed = true; });
       } else report.skip('browser keeps healthy socket after controlled renderer pause', 'Requires healthy loopback desktop join');
     }
-    if (desktop?.trace) {
+    if (desktop?.trace && !entryOnly) {
       await report.check('keyboard help and safe modal focus', () => keyboardHelp(desktop)).catch(() => { failed = true; });
       await report.check('guest DOM accessibility baseline', () => auditGuestDom(desktop)).catch(() => { failed = true; });
-    } else report.skip('keyboard help and guest DOM checks', 'Requires a desktop guest');
+    } else report.skip('keyboard help and guest DOM checks', entryOnly ? 'Entry-only diagnostic' : 'Requires a desktop guest');
     if (values['disconnect-fixture'] && desktop?.trace && touch?.trace) {
       await report.check('client recovers from injected loopback WebSocket disconnect', () => reconnectFixture(desktop, touch)).catch(() => { failed = true; });
     }
@@ -461,7 +501,9 @@ async function run() {
     process.exitCode = 1;
   } finally {
     protocolPeer?.close();
-    try { await report.finish(); } finally { await browser?.close(); }
+    try { await report.finish(); } finally {
+      await Promise.allSettled(browsers.map((browser) => browser.close()));
+    }
   }
 }
 
