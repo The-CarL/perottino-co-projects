@@ -84,7 +84,7 @@ sha=$(git rev-parse refs/remotes/origin/main)
 repo="${PEROTTINO_PROJECT_AWS_PREFIX}iron-v1"
 image=$(./infra/build-image.sh "$sha" "$repo")
 registration=$(./infra/release.py "$inventory" register "$sha" "$image" \
-  --mode production --config "$identity_config")
+  --mode production --config "$identity_config" --use-owned-identity-role)
 revision=$(printf '%s\n' "$registration" | sed -n 's/^task_definition=//p')
 test -n "$revision"
 ./infra/release.py "$inventory" deploy "$revision"
@@ -210,3 +210,17 @@ the original task STOPPED and target group empty, confirmed exact-host TLS
 one healthy target and the expected digest. The end-to-end operator run was
 6m28s; it was not a measured customer outage. The public launch has no
 earlier playable revision to roll back to.
+
+Staged Identity dependency correction, 2026-12-19 02:12:56 UTC:
+`0a270acee303f69fd6d9007ad6c74291f332d157`, digest
+`sha256:b11cdff18aade1aee7426f51c64ccb90de30b283ab65c5ea5a3e3d3371ceca9d`.
+The first production task definition (`:2`) used the supplied ECS workload
+role. Exact same-role, one-off diagnostics passed DynamoDB `GetItem` and
+reached the deliberately impossible condition on `UpdateItem` (no write),
+but received `AccessDeniedException` on the owned secret. With the separate
+tagged role, the same image on `:3` was healthy (one target, running task
+ending `e3ef`) and the synthetic invalid login returned Cognito's expected
+401 instead of 503. Exact-host TLS, shared guest state, input ACK, reconnect,
+origin rejection and guest admin denial also passed. No pool, secret or user
+change. This was pre-DNS; it does not verify a positive account journey,
+real mail or browser rendering. No game DNS record was created by this test.
