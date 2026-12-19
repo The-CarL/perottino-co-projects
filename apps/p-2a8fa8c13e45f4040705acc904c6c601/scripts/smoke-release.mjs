@@ -3,6 +3,7 @@
 import { strict as assert } from 'node:assert';
 import { lookup } from 'node:dns';
 import { request } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 
 const hostname = 'game.apps.co.carloperottino.com';
@@ -21,7 +22,10 @@ function get(path) {
   return new Promise((resolve, reject) => {
     const req = request(`${origin}${path}`, { ...routing, timeout:6000, headers:{accept:'application/json, text/html'} }, (res) => {
       const peer = res.socket.getPeerCertificate();
-      assert(res.socket.authorized && peer?.valid_to, 'Valid public TLS chain required');
+      if (!res.socket.authorized || !peer?.valid_to) {
+        req.destroy(new Error('Valid public TLS chain required'));
+        return;
+      }
       const tls = {validTo:peer.valid_to, protocol:res.socket.getProtocol()};
       const chunks = [];
       let n = 0;
@@ -60,7 +64,7 @@ function guest() {
         peer.states++;
         for (const p of msg.players) if (p.id !== peer.id && p.bot === false) peer.others.add(p.id);
         if (msg.ack >= 1) peer.acked = true;
-        if (peer.acked && peer.others.size) resolve(peer);
+        if (peer.acked) resolve(peer);
       }
     });
   }));
@@ -89,6 +93,7 @@ try {
   assert.equal(JSON.parse(account.data).available, true, 'Account support must be configured');
   await deniedOrigin();
   const [a,b] = await Promise.all([guest(), guest()]);
+  for (let i = 0; i < 40 && (!a.others.has(b.id) || !b.others.has(a.id)); i++) await delay(50);
   assert(a.id !== b.id && a.others.has(b.id) && b.others.has(a.id), 'Guests did not encounter each other');
   console.log(JSON.stringify({origin, revision, route:alb ? 'owned preflight ALB' : 'public DNS', tls:health.tls, secureGuestPage:true,
     accountAvailable:true, unauthenticatedAdminDenied:true, unrelatedOriginDenied:true, guestPairCoVisible:true,
