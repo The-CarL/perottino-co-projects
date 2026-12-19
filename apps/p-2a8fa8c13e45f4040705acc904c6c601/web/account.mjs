@@ -79,6 +79,15 @@ function numberText(value) {
   return formatter.format(value);
 }
 
+function careerFrom(value) {
+  if (!isObject(value) || typeof value.rank !== 'string' ||
+      !Number.isSafeInteger(value.points) || value.points < 0) return null;
+  if (value.next === null) return { rank: value.rank, points: value.points, next: null };
+  if (!isObject(value.next) || typeof value.next.rank !== 'string' ||
+      !Number.isSafeInteger(value.next.points) || value.next.points <= value.points) return null;
+  return { rank: value.rank, points: value.points, next: { rank: value.next.rank, points: value.next.points } };
+}
+
 function accountFrom(payload) {
   const account = payload?.account;
   if (account === null) return null;
@@ -95,7 +104,7 @@ function accountFrom(payload) {
   return {
     id: account.id, name: account.name, skin: account.skin, admin: account.admin === true,
     preferences: { sound: account.preferences?.sound !== false, reducedMotion: account.preferences?.reducedMotion === true },
-    progress, achievements,
+    progress, achievements, career: careerFrom(account.career),
   };
 }
 
@@ -395,6 +404,18 @@ export function initAccount() {
     }
   }
 
+  function careerPane({ rank, points, next }) {
+    const milestone = next
+      ? `${numberText(points)} / ${numberText(next.points)} career points · Next rank: ${next.rank}`
+      : `${numberText(points)} career points · Highest rank reached`;
+    return el('section', { className: 'im-acct-career', 'aria-labelledby': 'iron-career-title' },
+      el('h3', { id: 'iron-career-title', text: 'Career rank' }),
+      el('strong', { className: 'im-acct-rank', text: rank }),
+      el('p', { className: 'im-acct-copy', text: milestone }),
+      ...(next ? [el('progress', { value: points, max: next.points, 'aria-label': `Career points toward ${next.rank}` })] : []),
+      el('small', { text: 'Earn 5 points per elimination and 1 per minute played. Ranks do not affect combat.' }));
+  }
+
   function progressPane() {
     const items = Object.entries(account.progress);
     const stats = items.length ? el('dl', { className: 'im-acct-stats' }, ...items.map(([key, value]) =>
@@ -437,7 +458,7 @@ export function initAccount() {
     });
     return el('section', { className: 'im-acct-section' },
       el('p', { className: 'im-acct-copy', text: 'Customize your operator and keep your progress when you sign in again.' }),
-      form, progressPane(),
+      form, ...(account.career ? [careerPane(account.career)] : []), progressPane(),
       el('div', { className: 'im-acct-alternatives' },
         action('Refresh account', 'text', () => { void bootstrap({ announce: true }); }),
         action('Sign out', 'secondary', () => { void logout(); })));

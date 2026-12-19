@@ -210,6 +210,17 @@
   cursor: pointer;
 }
 
+#account-root .im-acct-career {
+  display: grid;
+  gap: .35rem;
+  border: 1px solid var(--im-acct-line);
+  padding: .7rem .8rem;
+  background: var(--im-acct-bg);
+}
+#account-root .im-acct-rank { color: var(--im-acct-gold); font: 650 1.25rem/1.25 var(--im-acct-mono); }
+#account-root .im-acct-career progress { inline-size: 100%; accent-color: var(--im-acct-cyan); }
+#account-root .im-acct-career small { color: var(--im-acct-muted); font-size: .8rem; }
+
 #account-root .im-acct-progress { margin-block-start: .15rem; padding-block-start: .85rem; border-block-start: 1px solid var(--im-acct-line); }
 #account-root .im-acct-stats {
   display: grid;
