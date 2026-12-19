@@ -46,3 +46,14 @@ test('trace records only exact input acks and never needs frame disclosure for t
   assert.equal(summary.invalidFrames, 0);
   assert.equal(decode('[]'), null);
 });
+
+test('trace pins the first own state for the initial pairing window', () => {
+  const trace = createArenaTrace();
+  trace.received('{"type":"welcome","id":"synthetic"}');
+  const state = (now, players) => JSON.stringify({ type: 'state', tick: now, now, players, shots: [] });
+  trace.received(state(10, [{ id: 'other' }]));
+  assert.equal(trace.firstOwnStateServerMs, null);
+  trace.received(state(20, [{ id: 'synthetic' }]));
+  trace.received(state(30, [{ id: 'synthetic' }]));
+  assert.equal(trace.firstOwnStateServerMs, 20);
+});

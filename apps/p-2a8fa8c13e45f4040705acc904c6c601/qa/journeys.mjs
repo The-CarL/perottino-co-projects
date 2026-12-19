@@ -281,17 +281,25 @@ async function run() {
         route.connectToServer();
       });
       clients[kind] = client;
-      await report.check(`${kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
-      milestones.assetAndScriptErrors = { ...client.observer.details };
     }
+    const checkJoin = async (client) => {
+      await report.check(`${client.kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
+      const { milestones } = client;
+      milestones.assetAndScriptErrors = { ...client.observer.details };
+    };
+    if (values['spawn-view']) await Promise.all(Object.values(clients).map(checkJoin));
+    else for (const client of Object.values(clients)) await checkJoin(client);
     const { desktop, touch } = clients;
     if (desktop?.trace && touch?.trace) {
       const since = performance.now();
       await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
       if (values['spawn-view']) {
+        const wireJoinGapMs = Math.abs(desktop.trace.firstOwnStateServerMs - touch.trace.firstOwnStateServerMs);
+        report.evidence.spawnPeerJoinGapMs = wireJoinGapMs;
         report.evidence.initialRenderedViews = {};
         for (const [viewer, peer] of [[desktop, touch], [touch, desktop]]) {
           await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
+            requireCheck(wireJoinGapMs < 60_000, 'Both clients did not arrive within the initial pairing window; inconclusive view sample');
             const seen = await inspectSpawnView(viewer, peer);
             report.evidence.initialRenderedViews[viewer.kind] = seen;
             requireCheck(seen.renderObserved && seen.modelMatch && seen.renderAgeMs < 3_000,

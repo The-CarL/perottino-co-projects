@@ -161,7 +161,7 @@ const appendBounded = (array, entry, max) => {
 
 export function createArenaTrace() {
   return {
-    welcome: null, latest: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
+    welcome: null, latest: null, firstOwnStateServerMs: null, states: [], inputs: [], timing: [], badFrames: 0, closed: false,
     received(payload) {
       const frame = decode(payload);
       if (!frame) { this.badFrames++; return; }
@@ -173,6 +173,9 @@ export function createArenaTrace() {
       }
       const at = performance.now();
       this.latest = frame;
+      if (this.firstOwnStateServerMs === null && this.welcome && frame.players.some((p) => p?.id === this.welcome.id)) {
+        this.firstOwnStateServerMs = frame.now;
+      }
       appendBounded(this.states, { frame, at }, 180);
       // Sample only an exact acknowledged sequence so skipped inputs do not inflate a duration.
       if (Number.isInteger(frame.ack) && this.lastAck !== frame.ack) {
