@@ -98,17 +98,23 @@ def verify_owned_identity(value):
         assert actual.get('perottino:application') == APP, 'Identity dependency not labeled Iron Meridian'
     table_name = value['IRON_IDENTITY_TABLE']
     assert table_name.startswith(env('AWS_PREFIX'))
-    table = aws('dynamodb', 'describe-table', {'TableName': table_name}, query='Table.{Arn:TableArn,Status:TableStatus}')
-    assert table['Status'] == 'ACTIVE'
-    dbtags = aws('dynamodb', 'list-tags-of-resource', {'ResourceArn': table['Arn']})['Tags']
-    owned({t['Key']: t['Value'] for t in dbtags})
-    assert value['IRON_IDENTITY_POOL_ID'].startswith(REGION + '_')
-    owned(aws('cognito-idp', 'describe-user-pool', {'UserPoolId': value['IRON_IDENTITY_POOL_ID']}, query='UserPool.UserPoolTags'))
-    client = aws('cognito-idp', 'describe-user-pool-client', {'UserPoolId': value['IRON_IDENTITY_POOL_ID'], 'ClientId': value['IRON_IDENTITY_CLIENT_ID']},
-                 query='UserPoolClient.{Id:ClientId,Pool:UserPoolId}')
-    assert client == {'Id': value['IRON_IDENTITY_CLIENT_ID'], 'Pool': value['IRON_IDENTITY_POOL_ID']}
+    pool_id, client_id = value['IRON_IDENTITY_POOL_ID'], value['IRON_IDENTITY_CLIENT_ID']
+    assert pool_id.startswith(REGION + '_')
     arn = value['IRON_IDENTITY_CLIENT_SECRET_ARN']
-    secret = aws('secretsmanager', 'describe-secret', {'SecretId': arn}, query='{Arn:ARN,Tags:Tags,DeletedDate:DeletedDate}')
+    def table_tags():
+        table = aws('dynamodb', 'describe-table', {'TableName': table_name}, query='Table.{Arn:TableArn,Status:TableStatus}')
+        assert table['Status'] == 'ACTIVE'
+        return {t['Key']: t['Value'] for t in aws('dynamodb', 'list-tags-of-resource', {'ResourceArn': table['Arn']})['Tags']}
+    with ThreadPoolExecutor(max_workers=4) as work:
+        dynamo = work.submit(table_tags)
+        pool = work.submit(aws, 'cognito-idp', 'describe-user-pool', {'UserPoolId': pool_id}, query='UserPool.UserPoolTags')
+        client = work.submit(aws, 'cognito-idp', 'describe-user-pool-client', {'UserPoolId': pool_id, 'ClientId': client_id},
+                             query='UserPoolClient.{Id:ClientId,Pool:UserPoolId}')
+        desc = work.submit(aws, 'secretsmanager', 'describe-secret', {'SecretId': arn}, query='{Arn:ARN,Tags:Tags,DeletedDate:DeletedDate}')
+    owned(dynamo.result())
+    owned(pool.result())
+    assert client.result() == {'Id': client_id, 'Pool': pool_id}
+    secret = desc.result()
     assert secret['Arn'] == arn and secret['DeletedDate'] is None
     owned({t['Key']: t['Value'] for t in secret['Tags']})
     assert value['IRON_IDENTITY_TRUST_ALB'] == '1'
