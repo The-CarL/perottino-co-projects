@@ -28,11 +28,11 @@ Profiles and server-recorded stats use immutable Cognito subject in the fixed po
    OWNER_SUB=$(printf '%s\n' "$OWNER_MAILBOX" | IRON_IDENTITY_OWNER_VERIFICATION=approved node identity/verify-owner.mjs)
    unset OWNER_MAILBOX
    test -n "$OWNER_SUB"
-   # Supply OWNER_SUB securely as the optional IRON_IDENTITY_ADMIN_SUB env via ops release;
-   # don't persist it in Git, credential files or logs. Clear the shell variable afterwards.
+   # Hand off OWNER_SUB via the approved operator channel, not Git or logs.
+   # Clear the shell variable afterwards.
    ```
 
-3. Grant by setting `IRON_IDENTITY_ADMIN_SUB` to that exact immutable subject in the normal tagged release procedure. The app must also see the exact verified mailbox claim from the pinned issuer before marking a session privileged; signup cannot touch the pin. Have the founder sign out and sign back in to obtain a new short privileged session, check the Live Ops panel, and verify denied access as a non-admin on the same deployed revision. Never pin a synthetic user in production. A new account with the same mailbox gets a different `sub` and must not inherit the grant automatically.
+3. Grant via the tagged ops release, `register --verified-admin-grant <file>`: pass a short-lived mode-0600 JSON file outside Git with `pool_id`, that exact `owner_subject`, and a non-PII `verified_handoff` reference. See `docs/ops.md` for the release procedure; securely remove the temporary file after use. This sets the app's optional `IRON_IDENTITY_ADMIN_SUB`. The app must see the exact verified mailbox claim from the pinned issuer on a fresh sign-in while the pin is already active. Existing non-admin cookies will not elevate, and signup cannot touch the pin. Have the founder sign out and sign back in to obtain a new short privileged session, check the Live Ops panel, and verify denied access as a non-admin on the same deployed revision. Never pin a synthetic user in production. A new account with the same mailbox gets a different `sub` and must not inherit the grant automatically.
 4. Revoke by redeploying the same working revision with the pin **absent** and checking that the old task is fully drained. Any remaining owner login is an ordinary user without Live Ops. Don't roll back to an old task definition that reintroduces the revoked pin. For suspected credential compromise, use authorized Cognito account protection and recovery; coordinated emergency re-entry must not reuse or reveal any session token.
 
 ## Failure, recovery and rollback
