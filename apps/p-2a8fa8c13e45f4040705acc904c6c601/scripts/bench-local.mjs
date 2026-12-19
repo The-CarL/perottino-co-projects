@@ -5,20 +5,24 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 
 const base = new URL(process.argv[2] || 'http://127.0.0.1:8080');
-const clients = Number(process.argv[3] || 16);
+const clients = Number(process.argv[3] || 4);
 const seconds = Number(process.argv[4] || 8);
 assert(['localhost','127.0.0.1','[::1]'].includes(base.hostname) && base.origin === base.href.slice(0,-1), 'Use a loopback origin only');
 assert(Number.isInteger(clients) && clients >= 2 && clients <= 32, 'Use 2–32 clients');
 assert(Number.isInteger(seconds) && seconds >= 3 && seconds <= 30, 'Use 3–30 seconds');
 const wsUrl = new URL('/play', base);
 wsUrl.protocol = base.protocol === 'https:' ? 'wss:' : 'ws:';
+const linuxMultiSource = process.platform === 'linux' && base.hostname === '127.0.0.1';
+assert(clients <= 4 || linuxMultiSource, 'Use numeric IPv4 loopback on Linux for more than 4 clients');
 const health = await fetch(new URL('/healthz', base), {signal:AbortSignal.timeout(3000)}).then((r) => r.json());
 assert(health.ok, 'Game must be healthy');
 const lags = [], intervals = [], fleet = [];
 let bytes = 0, frames = 0, allPeersEncountered = false, go = false, failed = false;
 try {
   const wsReady = Array.from({length:clients}, (_, index) => new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl, {origin:base.origin, handshakeTimeout:3000});
+    const ws = new WebSocket(wsUrl, {origin:base.origin, handshakeTimeout:3000,
+      ...(linuxMultiSource && {localAddress:`127.0.0.${2 + Math.floor(index/4)}`}),
+    });
     const item = {ws, index, id:null, seq:0, lastAck:0, sent:new Map(), lastFrame:0};
     fleet.push(item);
     ws.on('error', (error) => { failed = true; reject(error); });

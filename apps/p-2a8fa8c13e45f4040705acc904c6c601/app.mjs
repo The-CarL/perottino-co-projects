@@ -161,17 +161,19 @@ export async function createApplication({
   });
   game = (gameInstaller ?? (await import('./server/game.mjs')).installGame)({
     server, origin, config: identity.config, onStats: identity.onStats, sessionFor: identity.sessionFor,
+    trustAlb: process.env.IRON_TRUST_ALB === '1',
   });
   eventLoop.enable();
   const interval = telemetry ? setInterval(() => {
     // Snapshot is produced by the server; never log per-player profiles, headers or input.
     const snapshot = status();
-    const { revision, uptimeSeconds, memoryMiB, eventLoopP95Ms,
-      humans, bots, players, connections, tick, tickP95Ms, joins, messages, combatKills } = snapshot;
+    const { revision, uptimeSeconds, memoryMiB, eventLoopP95Ms, humans, bots, connections, capacity,
+      tick, tickMs, tickP95Ms, droppedTicks, statsErrors, joins, messages, combatKills } = snapshot;
     const finite = (v) => Number.isFinite(v) ? v : undefined;
     console.info(JSON.stringify({type:'iron-health', revision, uptimeSeconds, memoryMiB, eventLoopP95Ms,
-      humans:finite(humans), bots:finite(bots), players:finite(players), connections:finite(connections),
-      tick:finite(tick), tickP95Ms:finite(tickP95Ms), joins:finite(joins), messages:finite(messages), combatKills:finite(combatKills), httpRequests, serverErrors}));
+      humans:finite(humans), bots:finite(bots), connections:finite(connections), capacity:finite(capacity),
+      tick:finite(tick), tickMs:finite(tickMs), tickP95Ms:finite(tickP95Ms), droppedTicks:finite(droppedTicks),
+      statsErrors:finite(statsErrors), joins:finite(joins), messages:finite(messages), combatKills:finite(combatKills), httpRequests, serverErrors}));
     httpRequests = serverErrors = 0;
     eventLoop.reset();
   }, 60_000).unref() : null;

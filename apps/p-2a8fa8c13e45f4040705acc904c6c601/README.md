@@ -12,7 +12,7 @@ Production process settings: `NODE_ENV=production`, `PORT=8080`, `PUBLIC_ORIGIN=
 
 ### Measure normal play on loopback
 
-With the full application running, use `node scripts/bench-local.mjs http://localhost:8080 16 8` for 16 clients over eight seconds (reduce client count if constrained by the documented local per-IP cap). The tool reports input-to-authoritative-ack time, snapshot cadence and decoded bytes, and asserts all clients shared one world. The results include simulation/snapshot waiting time and the local process load, not Internet latency, browser GPU performance or WAN capacity.
+With the full application running, use `node scripts/bench-local.mjs http://localhost:8080 4 8` for four clients over eight seconds. To measure a larger local fleet, use Linux and the numeric loopback origin for both server and benchmark (`http://127.0.0.1:8080 16 8`); the clients use multiple loopback sources to exercise normal per-source limits. The tool reports input-to-authoritative-ack time, snapshot cadence and decoded bytes, and asserts all clients shared one world. The results include simulation/snapshot waiting time and the local process load, not Internet latency, browser GPU performance or WAN capacity.
 
 ## Release checks
 
