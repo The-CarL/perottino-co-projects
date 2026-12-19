@@ -200,6 +200,89 @@ test('unoccupied battlefield keeps running and bots move, compete, and obey geom
   assert.ok(world.snapshot().players.every(({ maxHp }) => maxHp === 180));
 });
 
+test('fresh desktop and portrait players get safe clear-sight arrivals on empty and default-bot worlds', () => {
+  for (const botCount of [0, 8]) {
+    for (let seed = 1; seed <= 32; seed++) {
+      let state = seed;
+      const random = () => ((state = Math.imul(state, 1664525) + 1013904223 | 0) >>> 0) / 2 ** 32;
+      const world = new Battlefield({ config: { botCount }, random });
+      step(world, botCount ? 150 : 0); // Include ambient bots already patrolling.
+      const a = world.add('desktop');
+      const { x, y } = a;
+      const b = world.add('portrait');
+      assert.equal(b.arrivalPaired, true, `No rendezvous for seed ${seed} at ${botCount} bots`);
+      assert.equal(a.arrivalPaired, true);
+      assert.equal(a.x, x);
+      assert.equal(a.y, y);
+      const dx = Math.abs(b.x - a.x), dy = Math.abs(b.y - a.y);
+      const separation = Math.hypot(dx, dy);
+      assert.ok(separation >= 8 - 1e-7 && separation <= 12 + 1e-7);
+      for (const [width, height, view] of [[390, 844, 42], [320, 568, 42], [1280, 780, 33]]) {
+        assert.ok(dx + TANK_RADIUS < view * width / height / 2);
+        assert.ok(dy * 48 / Math.hypot(48, 32) + TANK_RADIUS < view / 2);
+      }
+      assert.equal(firstWall(a.x, a.y, b.x, b.y, world.map), Infinity);
+      for (const p of [a, b]) {
+        assert.equal(circleFree(p.x, p.y, TANK_RADIUS, world.map), true);
+        assert.ok(p.shieldUntil > world.time);
+        for (const bot of world.players.values()) if (bot.bot && bot.alive) {
+          assert.ok(Math.hypot(p.x - bot.x, p.y - bot.y) >= 5);
+        }
+      }
+    }
+  }
+});
+
+test('arrival preference never routes busy matches, repeat partners, or routine respawns together', () => {
+  const world = worldAt(empty);
+  const a = world.add('one'), b = world.add('two');
+  assert.equal(b.arrivalPaired, true);
+  // Even when there is an otherwise eligible peer, a third human uses the ordinary path.
+  a.arrivalPaired = false;
+  const c = world.add('three');
+  assert.equal(c.arrivalPaired, false);
+  assert.equal(a.arrivalPaired, false);
+  assert.equal(c.alive, true);
+  world.remove(c.id);
+  b.arrivalPaired = false;
+  b.alive = false;
+  b.respawnAt = world.time;
+  const firstSpawnAt = b.firstSpawnAt;
+  world.step();
+  assert.equal(b.alive, true);
+  assert.equal(b.arrivalPaired, false);
+  assert.equal(b.firstSpawnAt, firstSpawnAt);
+
+  // Removing a paired partner does not offer the remaining peer an endless
+  // supply of adjacent replacements.
+  a.arrivalPaired = b.arrivalPaired = true;
+  world.remove(b.id);
+  assert.equal(world.add('replacement').arrivalPaired, false);
+});
+
+test('delayed first arrivals fall back to ordinary clearance when the lone tank is under nearby bot pressure or behind cover', () => {
+  const crowded = worldAt(empty);
+  addAt(crowded, 'first', 18, 20);
+  const threat = crowded.add('threat', { bot: true });
+  threat.x = 24; threat.y = 20;
+  const safe = crowded.add('second');
+  assert.equal(safe.arrivalPaired, false);
+  assert.ok(safe.alive && Math.hypot(safe.x - threat.x, safe.y - threat.y) >= 2 * TANK_RADIUS);
+
+  const blocked = worldAt(wall);
+  addAt(blocked, 'first', 18, 13);
+  const other = blocked.add('second');
+  assert.equal(other.arrivalPaired, false);
+  assert.ok(other.alive && circleFree(other.x, other.y, TANK_RADIUS, blocked.map));
+
+  const longBattle = worldAt(empty);
+  longBattle.add('early');
+  step(longBattle, 61 * TICK_RATE);
+  const late = longBattle.add('late');
+  assert.equal(late.arrivalPaired, false);
+  assert.equal(late.alive, true);
+});
+
 test('real WebSockets share one room, receive per-connection acknowledgements, and see live config', async (t) => {
   let config = { botCount: 2 };
   const { join, game } = await fixture(t, { config: () => config });
