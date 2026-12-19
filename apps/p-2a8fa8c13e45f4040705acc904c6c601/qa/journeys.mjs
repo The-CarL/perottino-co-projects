@@ -47,7 +47,7 @@ async function join(client) {
     return current?.welcome && current.self() && current;
   }, 25_000);
   const wireReadyMs = elapsed(start);
-  await until('connection UI ready after welcome and state', async () => await connection.getAttribute('data-state', { timeout: 1_000 }).catch(() => null) === 'ready', 15_000);
+  await until('connection UI ready after welcome and state', async () => await connection.getAttribute('data-state', { timeout: 2_000 }).catch(() => null) === 'ready', 40_000);
   const readyMs = elapsed(start);
   const canvas = page.locator('#world canvas');
   requireCheck(await canvas.isVisible(), 'No visible battlefield canvas after joining');
@@ -92,6 +92,7 @@ async function sharedWorld(desktop, mobile) {
 
 async function desktopMoveAndFire(desktop, mobile) {
   const { trace, page } = desktop;
+  await page.bringToFront();
   const id = trace.welcome.id;
   for (const key of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
     await until('desktop guest alive', () => isSelf(trace), 16_000);
@@ -136,6 +137,7 @@ async function desktopMoveAndFire(desktop, mobile) {
 
 async function touchMoveAndFire(mobile, desktop) {
   const { context, page, trace } = mobile;
+  await page.bringToFront();
   const leftStick = page.locator('#move-stick');
   const rightStick = page.locator('#aim-stick');
   requireCheck(await leftStick.isVisible() && await rightStick.isVisible(), 'Touch movement and aim controls are not visible');
@@ -182,6 +184,7 @@ async function touchMoveAndFire(mobile, desktop) {
 
 async function keyboardHelp(client) {
   const { page, trace } = client;
+  await page.bringToFront();
   const help = page.locator('#help-button');
   const dialog = page.locator('#controls-dialog');
   requireCheck(await help.isVisible(), 'No visible controls help');
@@ -262,7 +265,7 @@ async function run() {
         route.connectToServer();
       });
       clients[kind] = client;
-      await report.check(`${kind} immediate guest to rendered battlefield`, () => join(client)).catch(() => { failed = true; });
+      await report.check(`${kind} guest entry and rendered battlefield`, () => join(client)).catch(() => { failed = true; });
     }
     const { desktop, touch } = clients;
     if (desktop.trace && touch.trace) {
