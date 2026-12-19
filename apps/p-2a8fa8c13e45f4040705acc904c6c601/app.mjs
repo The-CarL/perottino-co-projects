@@ -189,6 +189,10 @@ export async function createApplication({
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.env.NODE_ENV === 'production') {
+    if (!process.env.PUBLIC_ORIGIN?.startsWith('https://')) throw new Error('A public HTTPS origin is required in production');
+    if (!/^[a-f0-9]{40}$/.test(process.env.RELEASE_SHA || '')) throw new Error('The source commit SHA is required in production');
+  }
   const port = Number(process.env.PORT || 8080);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid port');
   const app = await createApplication();
