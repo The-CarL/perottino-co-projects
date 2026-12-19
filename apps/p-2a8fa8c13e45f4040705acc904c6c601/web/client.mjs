@@ -13,7 +13,7 @@ const audio=createAudio(), motion=matchMedia('(prefers-reduced-motion:reduce)');
 const getStored=(key,fallback)=>{try{return localStorage.getItem(key) ?? fallback;}catch{return fallback;}};
 const putStored=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
 const defined=(n,def)=>Number.isFinite(n)?n:def;
-let wantsSound=getStored('iron-sound','on')!=='off', accountReduced=false;
+let wantsSound=getStored('iron-sound','on')!=='off', accountReduced=false, audioUnlocked=false;
 let stage, controls, fx, id=null, map=null, ws=null, joined=false, welcomed=false, latest=null, reception=0;
 let retries=0, retryTimer=0, openTimer=0, closeMode='', seq=0, stateName='standby', tank=null, input=null;
 let lastFrame=0, lastInbound=0, feedUntil=0, flashUntil=0, lastLocalFire=-Infinity, enteredAt=0, lastScout=0;
@@ -30,23 +30,23 @@ const setText=(el,t)=>{const str=String(t);if(el.textContent!==str)el.textConten
 
 function setSound(next) {
   wantsSound=next;audio.setMuted(!next);sound.setAttribute('aria-pressed',String(next));
-  sound.setAttribute('aria-label',next?'Mute sound':'Unmute sound');sound.title=next?'Mute sound':'Unmute sound';
+  sound.setAttribute('aria-label',next?'Mute sound':'Unmute sound');sound.title=!next?'Unmute sound':audioUnlocked?'Mute sound':'Audio starts with your first game input';
 }
 setSound(wantsSound);
-let audioUnlocked=false;
-function unlockOnInteraction(e) {
-  if (!e.isTrusted || !wantsSound || audioUnlocked) return;
+function startAudio() {
+  if (!wantsSound || audioUnlocked) return;
   void audio.unlock().then(ok=>{
     if(!ok || audioUnlocked)return;
-    audioUnlocked=true;
+    audioUnlocked=true;if(wantsSound)sound.title='Mute sound';
     document.removeEventListener('pointerdown',unlockOnInteraction,true);
     document.removeEventListener('keydown',unlockOnInteraction,true);
     if(joined&&stateName==='ready')audio.cue('ready',.62);
   });
 }
+function unlockOnInteraction(e) {if(e.isTrusted&&!e.target?.closest?.('#sound-button'))startAudio();}
 document.addEventListener('pointerdown',unlockOnInteraction,true);
 document.addEventListener('keydown',unlockOnInteraction,true);
-sound.addEventListener('click',()=>{setSound(!wantsSound);putStored('iron-sound',wantsSound?'on':'off');if(wantsSound)void audio.unlock();});
+sound.addEventListener('click',()=>{setSound(!wantsSound);putStored('iron-sound',wantsSound?'on':'off');if(wantsSound)startAudio();});
 function updateMotion(){motionReduced=motion.matches||accountReduced;document.body.classList.toggle('reduce-motion',motionReduced);stage?.setReduced?.(motionReduced);}
 motion.addEventListener('change',updateMotion);
 document.addEventListener('iron:account',e=>{
@@ -73,7 +73,7 @@ try {
   controls=createControls({canvas:stage.canvas,arena,reticle:$('reticle'),moveStick:$('move-stick'),aimStick:$('aim-stick'),screenAim:stage.aimFromScreen});
   stage.canvas.tabIndex=-1;updateMotion();
   stage.canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();worldLost=true;clearInput();controls.setEnabled(false);status('offline','GRAPHICS INTERRUPTED');if(joined)field('Graphics interrupted','Waiting for your browser to restore WebGL.');});
-  stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate?.();if(joined&&welcomed&&latest&&ws?.readyState===WebSocket.OPEN){field();controls.setEnabled(!!tank?.alive);status('ready','LINK LIVE');}else if(!joined)status('offline','ARENA UNAVAILABLE');});
+  stage.canvas.addEventListener('webglcontextrestored',()=>{worldLost=false;stage.invalidate();if(joined&&welcomed&&latest&&ws?.readyState===WebSocket.OPEN)markReady(performance.now());else if(!joined)begin();});
 } catch(e) {
   console.warn('Iron Meridian could not initialize its 3D renderer.',e?.name);
   stage=null;
@@ -116,9 +116,10 @@ function createMarker(local) {
   const tex=new THREE.CanvasTexture(x);tex.colorSpace=THREE.SRGBColorSpace;tex.generateMipmaps=false;tex.minFilter=THREE.LinearFilter;
   const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex,depthTest:true,depthWrite:false,transparent:true,toneMapped:false}));
   sprite.position.set(0,2.16,0);sprite.scale.set(4.3,1.14,1);
+  if(local){sprite.material.depthTest=false;sprite.renderOrder=5;}
   const ctx=x.getContext('2d');let last='';
   return {sprite,update(player){
-    const health=normalize(Math.ceil(10*player.hp/Math.max(1,player.maxHp)),0,10), name=String(player.name||'Unit').slice(0,19);
+    const health=normalize(Math.ceil(10*player.hp/Math.max(1,player.maxHp)),0,10), name=local?'YOU':String(player.name||'Unit').slice(0,19);
     const key=health+':'+name;if(key===last)return;last=key;
     ctx.clearRect(0,0,x.width,x.height);ctx.font='600 24px monospace';
     const width=Math.min(235,Math.max(113,ctx.measureText(name).width+18));
@@ -222,6 +223,14 @@ function begin(){
 }
 deploy.addEventListener('click',begin);
 $('field-action').addEventListener('click',()=>{clearTimeout(retryTimer);retryTimer=0;if(!ws&&joined)connect();});
+function markReady(now){
+  clearTimeout(openTimer);retries=0;status('ready','LINK LIVE');brief.hidden=true;
+  $('lobby-coords').parentElement.hidden=true;removePreview();hud.hidden=false;
+  $('touch-controls').hidden=false;arena.classList.add('is-live');field();
+  controls.setEnabled(!!tank?.alive);
+  if(!enteredAt){enteredAt=now;controlsTimer=now+9000;audio.cue('ready',.79);}
+  if(!document.querySelector('dialog[open], [aria-modal="true"]'))stage.canvas.focus({preventScroll:true});
+}
 function connect(){
   if(!joined||ws)return;
   clearTimeout(retryTimer);retryTimer=0;welcomed=false;seq=0;lastSent=-Infinity;lastInbound=performance.now();
@@ -245,13 +254,7 @@ function connect(){
       if(!f.players.some(p=>p?.id===id))return;
       lastInbound=now;reception=now;latest=f;if(f.config)cfg=f.config;
       trackState(f,now);
-      if(stateName!=='ready'&&!worldLost){
-        clearTimeout(openTimer);retries=0;status('ready','LINK LIVE');brief.hidden=true;$('lobby-coords').parentElement.hidden=true;
-        removePreview();hud.hidden=false;$('touch-controls').hidden=false;arena.classList.add('is-live');field();
-        controls.setEnabled(!!tank?.alive);
-        if(!enteredAt){enteredAt=now;controlsTimer=now+9000;audio.cue('ready',.79);}
-        if(!document.querySelector('dialog[open], [aria-modal="true"]'))stage.canvas.focus({preventScroll:true});
-      }
+      if(stateName!=='ready'&&!worldLost)markReady(now);
     }
   });
   sock.addEventListener('error',()=>{if(ws===sock&&sock.readyState===WebSocket.OPEN)sock.close();});
@@ -265,7 +268,7 @@ function connect(){
 function scheduleRetry(){
   retries++;
   if(!enteredAt&&retries>=3){
-    joined=false;status('offline','ARENA UNAVAILABLE');showLobbyError('Arena link unavailable. Retry when ready.');return;
+    joined=false;status('offline','ARENA UNAVAILABLE');showLobbyError('Check your connection or wait for an open seat, then retry.');return;
   }
   const ms=Math.min(10000,500*2**Math.min(retries-1,5))+Math.random()*150;
   status('reconnecting','LINK LOST');
@@ -279,7 +282,7 @@ window.addEventListener('identitychange',()=>{
   else {clearTimeout(retryTimer);retryTimer=0;connect();}
 });
 window.addEventListener('pagehide',()=>{joined=false;clearInput();clearTimeout(retryTimer);clearTimeout(openTimer);ws?.close();});
-window.addEventListener('pageshow',e=>{if(e.persisted&&enteredAt&&!joined){joined=true;if(!ws)connect();}});
+window.addEventListener('pageshow',e=>{if(e.persisted&&!joined&&stage&&!worldLost){if(enteredAt){joined=true;if(!ws)connect();}else if(!ws)begin();else joined=true;}});
 window.addEventListener('online',()=>{if(joined&&!ws){clearTimeout(retryTimer);retryTimer=0;connect();}});
 window.addEventListener('blur',()=>{clearInput();transmit(true);});
 document.addEventListener('visibilitychange',()=>{clearInput();if(document.hidden)transmit(true);else if(wantsSound&&joined)void audio.unlock();});

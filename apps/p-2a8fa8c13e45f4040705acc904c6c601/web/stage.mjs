@@ -257,7 +257,7 @@ export function createStage(container) {
       cy=map.height*.45+(reduced?0:Math.cos(elapsed*.21)*1.4);
       spread=deviceAspect>1.24?Math.max(47,59-Math.max(0,deviceAspect-1.6)*6):48;
     }else if(tank){
-      cx=clamp(tank.x,-1,map.width+1);cy=clamp(tank.y,-1,map.height+1);spread=deviceAspect<.95?45:36;
+      cx=clamp(tank.x,-1,map.width+1);cy=clamp(tank.y,-1,map.height+1);spread=deviceAspect<.95?42:33;
     }else{cx=map.width*.53;cy=map.height*.52;spread=46;}
     const lerp=reduced||hasInvalidated||wasLobby!==lobby?1:1-Math.exp(-dt*(lobby?3:7));
     focus.x+=(cx-focus.x)*lerp;focus.z+=(cy-focus.z)*lerp;view+=(spread-view)*lerp;
