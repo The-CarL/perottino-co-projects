@@ -249,14 +249,23 @@ aws_cli() {
     AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true aws --region "$region" --no-cli-pager "$@"
 }
 destination=$(aws_cli ecr describe-repositories --repository-names "$repo" \
-  --query 'repositories[0].[registryId,repositoryUri,imageTagMutability]' --output text) \
+  --query 'repositories[0].[registryId,repositoryUri,imageTagMutability,repositoryArn]' --output text) \
   || die 'cannot inspect the existing ECR repository'
-read -r account uri mutability extra <<< "$destination"
+read -r account uri mutability arn extra <<< "$destination"
 suffix=amazonaws.com
 if [[ $region == cn-* ]]; then suffix=amazonaws.com.cn; fi
 registry=$account.dkr.ecr.$region.$suffix
 [[ $account =~ ^[0-9]{12}$ && $uri == "$registry/$repo" && -z $extra ]] || die 'unexpected ECR repository URI'
 [[ $mutability == IMMUTABLE ]] || die 'repository must be IMMUTABLE with no tag exclusions'
+[[ $arn == "arn:aws:ecr:$region:$account:repository/$repo" ]] || die 'unexpected ECR repository ARN'
+aws_cli ecr list-tags-for-resource --resource-arn "$arn" --query tags --output json | python3 -I -c '
+import json, os, sys
+expected = json.loads(os.environ["PEROTTINO_PROJECT_AWS_TAGS"])
+assert expected.get("factory:s")
+expected.update({"perottino:application":"iron-meridian","iron:component":"registry"})
+actual = {row["Key"]:row["Value"] for row in json.load(sys.stdin)}
+sys.exit(0 if all(actual.get(k) == v for k,v in expected.items()) else 1)
+' || die 'repository does not have exact Iron Meridian ownership tags'
 
 # Release digests from the upstream checksums.txt and GitHub release asset metadata.
 crane_version=v0.22.1
