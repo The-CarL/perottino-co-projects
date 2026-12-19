@@ -107,7 +107,9 @@ export async function createApplication({
     memoryMiB: Math.round(process.memoryUsage().rss / (1024 ** 2)),
     eventLoopP95Ms: Math.round(eventLoop.percentile(95) / 1e5) / 10,
   });
-  const identity = await (identityFactory ?? (await import('./identity/index.mjs')).createIdentity)({origin, defaults, status});
+  const identity = await (identityFactory ?? (await import('./identity/index.mjs')).createIdentity)({
+    origin, defaults, status, beforeLogout: (session) => game?.drainSession?.(session),
+  });
   const server = createServer({maxHeaderSize: 8192, requestTimeout: 10_000, headersTimeout: 8_000, keepAliveTimeout: 5000});
   server.on('request', (req, res) => {
     httpRequests++;
