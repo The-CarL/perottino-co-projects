@@ -5,12 +5,13 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createRequire } from 'node:module';
 import { devices } from 'playwright-core';
 import { angleDistance, distance, elapsed, humanSafeError, launch, observePage, parseTarget, reportFor, requireCheck, summarizeTrace, until, verifyRevision } from './support.mjs';
+import { inspectSpawnView, observeRenderedCamera } from './spawn-view.mjs';
 
 const { values } = parseArgs({ options: {
   origin: { type: 'string' }, revision: { type: 'string' }, local: { type: 'boolean' },
   evidence: { type: 'boolean' }, 'guest-screenshots': { type: 'boolean' },
   'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' },
-  'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' },
+  'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' }, 'spawn-view': { type: 'boolean' },
 } });
 const require = createRequire(import.meta.url);
 
@@ -252,6 +253,7 @@ async function reconnectFixture(desktop, mobile) {
 async function run() {
   const target = parseTarget(values);
   requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
+  requireCheck(!values['spawn-view'] || (values.local && values.profile === 'both'), 'The instrumented render witness requires both profiles on a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
   requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
   const report = await reportFor(target, 'browser', values.evidence);
@@ -270,6 +272,7 @@ async function run() {
     for (const [kind, profile] of profiles) {
       if (values.profile !== 'both' && values.profile !== kind) continue;
       const context = await browser.newContext(profile);
+      if (values['spawn-view']) await observeRenderedCamera(context);
       const page = await context.newPage();
       const milestones = report.evidence.navigation[kind] = {};
       const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
@@ -285,6 +288,27 @@ async function run() {
     if (desktop?.trace && touch?.trace) {
       const since = performance.now();
       await report.check('independent desktop and touch share authoritative world', () => sharedWorld(desktop, touch)).catch(() => { failed = true; });
+      if (values['spawn-view']) {
+        report.evidence.initialRenderedViews = {};
+        for (const [viewer, peer] of [[desktop, touch], [touch, desktop]]) {
+          await report.check(`${viewer.kind} initial rendered view contains unobstructed peer hull`, async () => {
+            const seen = await inspectSpawnView(viewer, peer);
+            report.evidence.initialRenderedViews[viewer.kind] = seen;
+            requireCheck(seen.renderObserved && seen.modelMatch && seen.renderAgeMs < 3_000,
+              'No fresh rendered camera and unique peer model sample');
+            requireCheck(seen.unobstructedRays > 0,
+              'The peer hull was outside the visible field, occluded, or under a foreground HUD');
+            return seen;
+          }).catch(() => { failed = true; });
+          if (values['guest-screenshots']) {
+            await report.check(`${viewer.kind} pre-input loopback view capture`, async () => {
+              const filename = `${viewer.kind}-first-view.png`;
+              await viewer.page.screenshot({ path: `${report.dir}/${filename}`, timeout: 35_000 });
+              return { filename, mode: 'loopback only' };
+            }).catch(() => {});
+          }
+        }
+      }
       await report.check('desktop movement, pointer aim and fire observed by touch peer', () => desktopMoveAndFire(desktop, touch)).catch(() => { failed = true; });
       await report.check('simulated dual touch movement, aim and fire observed by desktop peer', () => touchMoveAndFire(touch, desktop)).catch(() => { failed = true; });
       await report.check('observed WS snapshot cadence and input acknowledgement', async () => {
