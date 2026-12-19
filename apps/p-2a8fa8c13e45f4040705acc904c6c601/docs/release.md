@@ -5,6 +5,12 @@ origin is `https://game.apps.co.carloperottino.com`; an ALB-only test with
 that host/SNI is preflight, not publication. `/healthz` names the app's running
 revision, not its capability coverage.
 
+The initial hardware-feedback build is labeled **Playable Preview** and
+requests no search indexing. The URL is not private or access-restricted.
+Verify infrastructure, session isolation and functioning gameplay before
+sharing it privately with the founder; do not promote it as a finished
+launch or waive the full acceptance gates below.
+
 ## Release gates
 
 | Gate | Evidence required |
