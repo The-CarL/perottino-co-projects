@@ -215,3 +215,36 @@ test('sign-out drains the exact still-valid device session, then revokes it with
   assert.equal(survivor.id, id);
   assert.equal(survivor.progress.kills, 1);
 });
+
+test('replacement login returns progress and rank earned by the session it drains', async (t) => {
+  const fixture = createFixture(), pass = password(), email = 'replace@fixture.invalid';
+  const id = fixture.seed(email, pass);
+  let app;
+  const drained = [];
+  app = await startIdentityFixture(fixture, { beforeLogout: async (session) => {
+    drained.push(session);
+    await app.identity.onStats(session.id, { kills: 1, seconds: 1 });
+  } });
+  t.after(app.close);
+  const device = client(app.origin), independent = client(app.origin);
+  const account = (who) => who.request('/api/account').then(({ result }) => result.account);
+  assert.equal((await act(device, 'login', { email, password: pass })).status, 200);
+  assert.equal((await act(independent, 'login', { email, password: pass })).status, 200);
+  await app.identity.onStats(id, { kills: 4, seconds: 299 });
+  const replacedCookie = device.cookie(), stale = client(app.origin, replacedCookie);
+  const replaced = await app.identity.sessionFor({ headers: { cookie: replacedCookie } });
+  assert.equal(replaced.career.rank, 'Cadet');
+  assert.equal((await act(device, 'login', { email, password: password() })).status, 401);
+  assert.deepEqual(drained, []);
+  assert.deepEqual(await account(device), replaced);
+
+  const response = await act(device, 'login', { email, password: pass });
+  assert.equal(response.status, 200);
+  assert.notEqual(device.cookie(), replacedCookie);
+  assert.deepEqual(drained, [{ id, sessionKey: replaced.sessionKey }]);
+  assert.equal(response.result.account.progress.kills, 5);
+  assert.equal(response.result.account.career.rank, 'Field Pilot');
+  assert.deepEqual(response.result.account, await account(device));
+  assert.deepEqual(response.result.account, await account(independent));
+  assert.equal(await account(stale), null);
+});
