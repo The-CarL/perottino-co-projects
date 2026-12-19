@@ -32,6 +32,8 @@ For pre-DNS staging, append `--staged-alb "$OWNERSHIP_VERIFIED_ALB_HOSTNAME"` to
 
 For the hardware-feedback build, add `--playable-preview` to `npm run boundary -- ...` to verify its specific title, on-page preview label and `noindex` request. `noindex` does not restrict access; this check does not verify browser play or that a crawler honored the request.
 
+For a minimal hosted rendered-control check where a second software renderer would contend with the first, use `npm run journeys -- --origin "$ORIGIN" --revision "$FULL_COMMIT_SHA" --profile desktop --zero-click --compact-desktop --reduced-motion --self-control --evidence`; append the verified ALB override for pre-DNS only. This counts continuing native WebGL calls on a visible arena canvas without capturing pixels, then drives keyboard movement, pointer aim and Space fire and checks the real server's own-player snapshots. This is one rendered guest, not a peer, pixel review, or physical-device result.
+
 Only store sanitized pass/fail and numeric media/transport evidence under the ignored `qa/test-results/` tree. Do not collect public screenshots/traces, cookies, user callsigns or IDs, raw frames, passwords, codes, cloud environment or mail. Do not register with the founder address or use a real mailbox without authorization; missing controlled mail remains a gap. Production admin updates and task replacements belong to their assigned owners, not the QA runner.
 
 ## Physical-site acceptance (must not be inferred from fixture tests)

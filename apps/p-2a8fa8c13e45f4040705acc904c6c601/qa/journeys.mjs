@@ -14,6 +14,7 @@ const { values } = parseArgs({ options: {
   'zero-click': { type: 'boolean' }, 'compact-touch': { type: 'boolean' }, 'compact-desktop': { type: 'boolean' },
   'reduced-motion': { type: 'boolean' }, 'disconnect-fixture': { type: 'boolean' }, 'pause-fixture': { type: 'boolean' },
   'independent-browsers': { type: 'boolean' }, 'entry-only': { type: 'boolean' },
+  'self-control': { type: 'boolean' },
   'staged-alb': { type: 'string' }, profile: { type: 'string', default: 'both' }, 'spawn-view': { type: 'boolean' },
 } });
 const require = createRequire(import.meta.url);
@@ -124,6 +125,8 @@ async function sharedWorld(desktop, mobile) {
 
 async function desktopMoveAndFire(desktop, mobile) {
   const { trace, page } = desktop;
+  const witness = mobile?.trace ?? trace;
+  const witnessName = mobile ? 'independent peer' : 'own authoritative connection';
   await page.bringToFront();
   const id = trace.welcome.id;
   for (const key of ['KeyD', 'KeyS', 'KeyA', 'KeyW']) {
@@ -136,13 +139,19 @@ async function desktopMoveAndFire(desktop, mobile) {
       lifted = performance.now();
       await page.keyboard.up(key);
     }
-    const moved = await until('peer snapshot of moving desktop guest', () => {
-      const inputs = after(trace.inputs, start);
-      if (!inputs.some(({ mx, my }) => Math.hypot(mx, my) > 0.5)) return;
-      return sameTick(trace, mobile.trace, (left, right) => {
-        const own = player(left, id);
-        return own?.alive && distance(own, before) > 0.7 && sharedPose(left, right, [id]);
-      }, start);
+    const moved = await until(`${witnessName} observes moving desktop guest`, () => {
+      const activeInputs = after(trace.inputs, start).filter(({ mx, my }) => Math.hypot(mx, my) > 0.5);
+      if (activeInputs.length === 0) return;
+      const ownMoved = (frame) => {
+        const own = player(frame, id);
+        return own?.alive && distance(own, before) > 0.7;
+      };
+      if (!mobile) {
+        const accepted = new Set(activeInputs.map(({ seq }) => seq));
+        const frame = after(trace.states, start).find((state) => ownMoved(state) && accepted.has(state.ack));
+        return frame && { frame };
+      }
+      return sameTick(trace, witness, (left, right) => ownMoved(left) && sharedPose(left, right, [id]), start);
     }, 1_500).catch(() => null);
     if (!moved) continue;
     await until('desktop sends neutral after key release', () => after(trace.inputs, lifted).some(neutral), 1_500);
@@ -155,19 +164,48 @@ async function desktopMoveAndFire(desktop, mobile) {
     await page.mouse.move(canvas.x + canvas.width * 0.71, canvas.y + canvas.height * 0.52);
     const aim = await until('pointer movement changes desktop aim', () => after(trace.inputs, aimedAt)
       .find((i) => Number.isFinite(i.aim) && Number.isFinite(firstAim) && angleDistance(i.aim, firstAim) > 0.3), 3_000);
-    await until('peer observes authoritative desktop turret aim', () => {
-      const entry = player(mobile.trace.latest, id);
+    await until(`${witnessName} observes authoritative desktop turret aim`, () => {
+      const entry = player(witness.latest, id);
       return entry?.alive && angleDistance(entry.aim, aim.aim) < 0.25;
     }, 3_000);
     const firedAt = performance.now();
     await page.keyboard.down('Space');
     try {
       await until('desktop fire control requests a shot', () => after(trace.inputs, firedAt).some((i) => i.fire === true), 3_000);
-      await until('independent mobile peer sees desktop-owned shot or fire event', () => after(mobile.trace.states, firedAt).some((s) => ownShot(s, id)), 4_000);
+      await until(`${witnessName} observes desktop-owned shot or fire event`, () => after(witness.states, firedAt).some((s) => ownShot(s, id)), 4_000);
     } finally { await page.keyboard.up('Space'); }
-    return { movementUnits: Math.round(distance(player(moved.frame, id), before) * 10) / 10, peerSawAim: true, peerSawShot: true };
+    return { movementUnits: Math.round(distance(player(moved.frame, id), before) * 10) / 10,
+      ...(mobile ? { peerSawAim: true, peerSawShot: true } : { serverSawAim: true, serverSawShot: true, independentPeer: false }) };
   }
-  requireCheck(false, 'Desktop keyboard did not move own tank in any tested direction in the peer world');
+  requireCheck(false, 'Desktop keyboard did not move own tank in any tested direction in the authoritative world');
+}
+
+async function observeLocalCanvasDraws(context) {
+  // Count native draw calls on the page's own battlefield canvas.
+  // No screenshots, pixels, peer identities, page content, or outgoing changes.
+  await context.addInitScript(() => {
+    let draws = 0;
+    Object.defineProperty(globalThis, '__ironQaArenaDrawCount', { get: () => draws });
+    for (const api of [globalThis.WebGLRenderingContext, globalThis.WebGL2RenderingContext]) {
+      if (!api) continue;
+      for (const method of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
+        if (!Object.hasOwn(api.prototype, method)) continue;
+        const fn = api.prototype[method];
+        api.prototype[method] = function (...args) {
+          const result = fn.apply(this, args);
+          if (this.canvas?.parentElement?.closest('#world')) draws++;
+          return result;
+        };
+      }
+    }
+  });
+}
+
+async function ongoingDraws(page) {
+  const draws = () => page.evaluate(() => globalThis.__ironQaArenaDrawCount);
+  const first = await until('native arena WebGL draws', () => draws(), 8_000);
+  await until('the visible arena is still drawing', async () => (await draws()) > first, 8_000);
+  return { visibleArenaCanvas: true, nativeDrawsContinued: true, pixelsCaptured: false };
 }
 
 async function touchMoveAndFire(mobile, desktop) {
@@ -375,9 +413,13 @@ async function run() {
   requireCheck(['both', 'desktop', 'touch'].includes(values.profile), 'Use --profile both, desktop or touch');
   const independentBrowsers = !!values['independent-browsers'];
   const entryOnly = !!values['entry-only'];
+  const selfControl = !!values['self-control'];
   requireCheck(!independentBrowsers || values.profile === 'both', '--independent-browsers requires both profiles');
   requireCheck(!entryOnly || (!values['disconnect-fixture'] && !values['pause-fixture']),
     '--entry-only cannot be combined with disruption fixtures');
+  requireCheck(!selfControl || (values.profile === 'desktop' && !entryOnly && !values['spawn-view']
+    && !values['pause-fixture'] && !values['guest-screenshots']),
+  '--self-control is a single desktop control check without rendering fixtures or image capture');
   requireCheck(!values['spawn-view'] || values.local, 'The instrumented render witness requires a dedicated loopback arena');
   requireCheck(!values['guest-screenshots'] || (values.evidence && values.local), 'Guest screenshots require --local --evidence to prevent capturing public participants');
   requireCheck(!values['disconnect-fixture'] || (values.local && values.profile === 'both'), 'Injected disconnect requires both profiles on loopback');
@@ -385,7 +427,8 @@ async function run() {
     'Renderer pause fixture requires a dedicated loopback desktop with no render instrumentation');
   const report = await reportFor(target, 'browser', values.evidence);
   report.evidence.profile = values.profile;
-  report.evidence.scope = entryOnly ? 'entry only; controls, cadence and accessibility not run' : 'guest browser journey';
+  report.evidence.scope = entryOnly ? 'entry only; controls, cadence and accessibility not run'
+    : selfControl ? 'one rendered desktop guest; authoritative own-state and controls, not paired or hardware' : 'guest browser journey';
   report.evidence.browserTopology = independentBrowsers ? 'separate Chromium processes; automatic ANGLE'
     : 'one Chromium process; forced SwiftShader';
   report.evidence.concurrentNavigation = independentBrowsers || !!values['spawn-view'];
@@ -413,6 +456,7 @@ async function run() {
         ...profile, ...(values['reduced-motion'] ? { reducedMotion: 'reduce' } : {}),
       });
       if (values['spawn-view']) await observeRenderedCamera(context);
+      if (selfControl) await observeLocalCanvasDraws(context);
       const page = await context.newPage();
       const milestones = report.evidence.navigation[kind] = {};
       const client = { page, context, observer: observePage(page, target.origin), origin: target.origin, kind, routedSockets: [], milestones };
@@ -455,8 +499,13 @@ async function run() {
         }).catch(() => { failed = true; });
       } else report.skip('browser controls and acknowledgement cadence', 'Entry-only diagnostic');
     } else {
-      report.skip('mutual visibility, controls and cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
+      report.skip('mutual visibility and paired control/cadence', values.profile === 'both' ? 'Requires both browser clients to join' : 'Single-profile diagnostic only');
       const viewer = desktop ?? touch;
+      if (selfControl && desktop?.trace) {
+        await report.check('visible browser arena is actively drawing', () => ongoingDraws(desktop.page)).catch(() => { failed = true; });
+        await report.check('desktop real browser inputs move, aim and fire in authoritative state', () =>
+          desktopMoveAndFire(desktop)).catch(() => { failed = true; });
+      }
       if (values['spawn-view'] && protocolPeer && viewer?.trace) {
         report.evidence.spawnPeerKind = 'independent ordinary loopback WebSocket, not a second browser';
         const paired = await report.check('browser and ordinary WebSocket peer share authoritative world', async () => {
